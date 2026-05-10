@@ -111,12 +111,20 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
 
             await self.push_frame(frame, direction)
 
-    # Twilio sends a "start" message with stream/call metadata before audio.
-    start = await websocket.receive_text()
-    start_data = json.loads(start)
-    call_sid = start_data.get("start", {}).get("callSid", "unknown")
-    caller_number = start_data.get("start", {}).get("customParameters", {}).get("From")
-    stream_sid = start_data.get("start", {}).get("streamSid", "")
+    # Twilio Media Streams sends "connected" first, then "start" with the
+    # stream/call metadata. Skip non-start frames until we have a streamSid —
+    # otherwise audio sent back to Twilio gets silently dropped.
+    call_sid = "unknown"
+    caller_number = None
+    stream_sid = ""
+    while not stream_sid:
+        msg = await websocket.receive_text()
+        data = json.loads(msg)
+        if data.get("event") == "start":
+            start = data.get("start", {})
+            call_sid = start.get("callSid", "unknown")
+            caller_number = start.get("customParameters", {}).get("From")
+            stream_sid = start.get("streamSid", "")
 
     class TranscriptRecorder(FrameProcessor):
         """Persists final user transcripts and assistant TTS text to the DB."""
