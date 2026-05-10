@@ -59,26 +59,39 @@ docker compose -f docker/docker-compose.yml up --build
 
 The backend service mounts `./backend` into the container so any `.py` change triggers `uvicorn --reload` without rebuilding the image. Same for Streamlit.
 
-## Exposing locally for Twilio webhooks
+## Exposing locally for Twilio Media Streams (outbound only)
 
-Twilio needs a publicly reachable HTTPS/WSS URL for both the inbound webhook and the media stream.
+Outbound is the only path for now. Twilio still needs a publicly reachable
+WSS URL for the audio stream — but **no HTTP webhook is required**, because
+the call is created with inline TwiML via `calls.create(twiml=...)`.
 
 ```bash
 ngrok http 8000
-# copy the https forwarding URL — e.g. https://abc-12-34.ngrok.app
+# copy the forwarding URL — e.g. https://abc-12-34.ngrok-free.dev
 ```
 
-In `.env`:
+In `.env` set the **base** URL (no path — the code appends `/ws/twilio`):
 
 ```
-TWILIO_WEBSOCKET_URL=wss://abc-12-34.ngrok.app
+TWILIO_WEBSOCKET_URL=wss://abc-12-34.ngrok-free.dev
 ```
 
-Then in the Twilio console, on your phone number's voice configuration:
+Place a call (Streamlit page 2, or curl):
 
-- **A call comes in**: Webhook → `https://abc-12-34.ngrok.app/twilio/inbound` → `HTTP POST`
+```bash
+curl -X POST http://localhost:8000/admin/outbound \
+  -H "X-Admin-Key: $ADMIN_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"to_number": "+1XXXXXXXXXX"}'
+```
 
-Call your Twilio number — Twilio hits `/twilio/inbound`, gets back TwiML pointing its media stream at `/ws/twilio`, and audio flows through the Pipecat pipeline.
+Flow: backend asks Twilio to dial `to_number` and passes inline TwiML
+`<Connect><Stream url="wss://.../ws/twilio"/></Connect>`. When the callee
+answers, Twilio opens that WSS, audio flows through the Pipecat pipeline,
+and the agent greets them immediately.
+
+> Trial Twilio accounts only call **verified** numbers. Add yours at
+> Twilio console → Phone Numbers → Verified Caller IDs.
 
 ## Smoke-testing the WebSocket chat
 

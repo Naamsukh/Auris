@@ -17,23 +17,37 @@ def _client() -> Client:
     return Client(s.twilio_account_sid, s.twilio_auth_token)
 
 
+def _build_stream_twiml(ws_url: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<Response>"
+        f'<Connect><Stream url="{ws_url}" /></Connect>'
+        "</Response>"
+    )
+
+
 async def place_outbound_call(to_number: str) -> str:
-    """Dial `to_number` and connect the answered call to our /twilio/inbound webhook.
+    """Dial `to_number` with inline TwiML that streams audio straight to /ws/twilio.
+
+    No public TwiML webhook is needed — Twilio uses the inline `twiml=` we pass
+    here. The only public URL required is the WSS endpoint for the media stream.
 
     Returns the Twilio Call SID.
     """
     s = get_settings()
     if not s.twilio_account_sid or not s.twilio_phone_number:
         raise RuntimeError("Twilio credentials not configured")
+    if not s.twilio_websocket_url:
+        raise RuntimeError("TWILIO_WEBSOCKET_URL not set (need a public wss:// URL for audio)")
 
-    inbound_url = f"{s.twilio_websocket_url.replace('wss://', 'https://').replace('ws://', 'http://')}/twilio/inbound"
+    ws_url = s.twilio_websocket_url.rstrip("/") + "/ws/twilio"
+    twiml = _build_stream_twiml(ws_url)
 
     def _create() -> str:
         call = _client().calls.create(
             to=to_number,
             from_=s.twilio_phone_number,
-            url=inbound_url,
-            method="POST",
+            twiml=twiml,
         )
         return call.sid
 
