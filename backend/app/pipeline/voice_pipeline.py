@@ -135,7 +135,12 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
                     )
             await self.push_frame(frame, direction)
 
-    serializer = TwilioFrameSerializer(stream_sid=stream_sid)
+    serializer = TwilioFrameSerializer(
+        stream_sid=stream_sid,
+        call_sid=call_sid,
+        account_sid=settings.twilio_account_sid,
+        auth_token=settings.twilio_auth_token,
+    )
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
