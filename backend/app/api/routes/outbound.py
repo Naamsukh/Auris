@@ -1,0 +1,20 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from ...schemas import OutboundCallRequest
+from ...security import require_admin_key
+from ...services.twilio_service import place_outbound_call
+
+router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
+
+
+@router.post(
+    "/outbound",
+    summary="Place a test outbound call",
+    description="Dials the given number and connects the answered call to the inbound webhook.",
+)
+async def outbound(payload: OutboundCallRequest) -> dict:
+    try:
+        call_sid = await place_outbound_call(payload.to_number)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from e
+    return {"call_sid": call_sid}

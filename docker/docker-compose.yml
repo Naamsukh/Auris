@@ -1,0 +1,40 @@
+name: auris
+
+services:
+  backend:
+    container_name: auris-backend
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    image: auris-backend:dev
+    env_file:
+      - ../.env
+    environment:
+      - DATABASE_URL=sqlite+aiosqlite:////app/data/auris.db
+    ports:
+      - "8000:8000"
+    volumes:
+      # Hot-reload: every .py change in ./backend triggers uvicorn reload
+      # without rebuilding the image.
+      - ../backend:/app/backend
+      - auris-db:/app/data
+
+  streamlit:
+    container_name: auris-streamlit
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.streamlit
+    image: auris-streamlit:dev
+    env_file:
+      - ../.env
+    environment:
+      - BACKEND_URL=http://backend:8000
+    ports:
+      - "8501:8501"
+    volumes:
+      - ../streamlit_app:/app/streamlit_app
+    depends_on:
+      - backend
+
+volumes:
+  auris-db:

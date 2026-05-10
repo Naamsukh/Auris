@@ -1,0 +1,235 @@
+"""Pipecat voice pipeline for Twilio Media Streams.
+
+Wires:
+    Twilio (mu-law audio) -> STT (Deepgram) -> MossContextInjector ->
+    Groq LLM (with submit_booking tool) -> TTS (ElevenLabs) -> Twilio.
+
+The MossContextInjector is a custom FrameProcessor that intercepts each final
+user transcription, queries the Moss SDK, and injects the retrieved snippets
+into the LLM context as a system message before the LLM call.
+
+All Pipecat imports live inside `run_voice_pipeline` so the rest of the app
+can boot even if a Pipecat sub-package fails to import.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import UTC, datetime
+
+from fastapi import WebSocket
+
+from ..agents.booking_agent import _persist as persist_booking
+from ..agents.prompts import BOOKING_SYSTEM, FAQ_SYSTEM
+from ..config import get_settings
+from ..database import AsyncSessionLocal
+from ..models import CallTranscript
+from ..services.moss_service import get_moss_service
+
+logger = logging.getLogger(__name__)
+
+
+VOICE_SYSTEM = (
+    "You are the AI receptionist for a finance firm. You answer caller "
+    "questions using retrieved context AND can book meetings via the "
+    "submit_booking tool. Keep replies short (1-2 sentences) — they are "
+    "spoken aloud. If you don't know an answer from the retrieved context, "
+    "offer to take a message.\n\n"
+    + FAQ_SYSTEM.split("Retrieved context:")[0]
+    + "\n\n"
+    + BOOKING_SYSTEM.format(today=datetime.now(UTC).strftime("%A, %B %d, %Y"))
+)
+
+
+SUBMIT_BOOKING_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "submit_booking",
+        "description": "Persist a booking once name, datetime, and reason are collected.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "datetime_iso": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+            "required": ["name", "datetime_iso", "reason"],
+        },
+    },
+}
+
+
+async def _record_transcript(call_sid: str, role: str, text: str, caller: str | None) -> None:
+    async with AsyncSessionLocal() as s:
+        s.add(CallTranscript(call_sid=call_sid, caller_number=caller, role=role, text=text))
+        await s.commit()
+
+
+async def run_voice_pipeline(websocket: WebSocket) -> None:
+    """Build and run the Pipecat pipeline for a single Twilio call."""
+    settings = get_settings()
+
+    from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.frames.frames import (
+        Frame,
+        LLMMessagesAppendFrame,
+        TranscriptionFrame,
+        TTSSpeakFrame,
+    )
+    from pipecat.pipeline.pipeline import Pipeline
+    from pipecat.pipeline.runner import PipelineRunner
+    from pipecat.pipeline.task import PipelineParams, PipelineTask
+    from pipecat.processors.aggregators.openai_llm_context import OpenAILLMContext
+    from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+    from pipecat.serializers.twilio import TwilioFrameSerializer
+    from pipecat.services.deepgram.stt import DeepgramSTTService
+    from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+    from pipecat.services.groq.llm import GroqLLMService
+    from pipecat.transports.network.fastapi_websocket import (
+        FastAPIWebsocketParams,
+        FastAPIWebsocketTransport,
+    )
+
+    moss_service = get_moss_service()
+
+    class MossContextInjector(FrameProcessor):
+        """Queries Moss on each user transcription and prepends retrieved
+        snippets to the LLM context as a system message before the LLM runs.
+        """
+
+        def __init__(self, top_k: int = 5):
+            super().__init__()
+            self._top_k = top_k
+
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+
+            if (
+                isinstance(frame, TranscriptionFrame)
+                and direction == FrameDirection.DOWNSTREAM
+                and getattr(frame, "text", "").strip()
+            ):
+                try:
+                    snippets = await moss_service.query(frame.text, top_k=self._top_k)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Moss query failed: %s", e)
+                    snippets = []
+                if snippets:
+                    ctx = "Retrieved context:\n" + "\n---\n".join(snippets)
+                    await self.push_frame(
+                        LLMMessagesAppendFrame(messages=[{"role": "system", "content": ctx}]),
+                        direction,
+                    )
+
+            await self.push_frame(frame, direction)
+
+    # Twilio sends a "start" message with stream/call metadata before audio.
+    start = await websocket.receive_text()
+    start_data = json.loads(start)
+    call_sid = start_data.get("start", {}).get("callSid", "unknown")
+    caller_number = start_data.get("start", {}).get("customParameters", {}).get("From")
+    stream_sid = start_data.get("start", {}).get("streamSid", "")
+
+    serializer = TwilioFrameSerializer(stream_sid=stream_sid)
+    transport = FastAPIWebsocketTransport(
+        websocket=websocket,
+        params=FastAPIWebsocketParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            add_wav_header=False,
+            vad_analyzer=SileroVADAnalyzer(),
+            serializer=serializer,
+        ),
+    )
+
+    stt = DeepgramSTTService(api_key=settings.deepgram_api_key)
+    tts = ElevenLabsTTSService(
+        api_key=settings.elevenlabs_api_key,
+        voice_id=settings.elevenlabs_voice_id,
+    )
+    llm = GroqLLMService(api_key=settings.groq_api_key, model=settings.groq_model)
+
+    moss_injector = MossContextInjector(top_k=5)
+
+    context = OpenAILLMContext(
+        messages=[{"role": "system", "content": VOICE_SYSTEM}],
+        tools=[SUBMIT_BOOKING_SCHEMA],
+    )
+    context_aggregator = llm.create_context_aggregator(context)
+
+    @llm.function("submit_booking")
+    async def _submit_booking_handler(params):  # type: ignore[no-untyped-def]
+        args = params.arguments
+        try:
+            requested_dt = datetime.fromisoformat(args["datetime_iso"])
+            if requested_dt.tzinfo is None:
+                requested_dt = requested_dt.replace(tzinfo=UTC)
+            booking_id = await persist_booking(
+                args["name"],
+                requested_dt,
+                args["reason"],
+                caller_phone=caller_number,
+                call_sid=call_sid,
+            )
+            await params.result_callback(
+                {
+                    "ok": True,
+                    "booking_id": booking_id,
+                    "speak": (
+                        f"Booked. Confirmation number {booking_id}. "
+                        "Anything else I can help you with?"
+                    ),
+                }
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.exception("submit_booking failed")
+            await params.result_callback({"ok": False, "error": str(e)})
+
+    pipeline = Pipeline(
+        [
+            transport.input(),
+            stt,
+            context_aggregator.user(),
+            moss_injector,
+            llm,
+            tts,
+            transport.output(),
+            context_aggregator.assistant(),
+        ]
+    )
+
+    task = PipelineTask(
+        pipeline,
+        params=PipelineParams(allow_interruptions=True),
+    )
+
+    @transport.event_handler("on_client_connected")
+    async def _greet(_transport, _client):  # type: ignore[no-untyped-def]
+        # Speak first so the caller hears something the moment they pick up.
+        # Static greeting avoids an LLM round-trip; subsequent turns use the LLM.
+        await task.queue_frames(
+            [
+                TTSSpeakFrame(
+                    "Hi, thanks for calling. I'm the AI receptionist — "
+                    "I can answer questions about the firm or help you book a meeting. "
+                    "How can I help you today?"
+                )
+            ]
+        )
+
+    @stt.event_handler("on_transcription")
+    async def _on_user_transcript(_service, frame):  # type: ignore[no-untyped-def]
+        text = getattr(frame, "text", "") or ""
+        if text.strip():
+            asyncio.create_task(_record_transcript(call_sid, "user", text, caller_number))
+
+    @tts.event_handler("on_text_frame")
+    async def _on_assistant_text(_service, frame):  # type: ignore[no-untyped-def]
+        text = getattr(frame, "text", "") or ""
+        if text.strip():
+            asyncio.create_task(_record_transcript(call_sid, "assistant", text, caller_number))
+
+    runner = PipelineRunner()
+    await runner.run(task)

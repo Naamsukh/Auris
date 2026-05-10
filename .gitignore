@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+data/*.db
+data/*.db-journal
+.uv/
+uv.lock.bak
+.DS_Store
+.ruff_cache/
+.pytest_cache/

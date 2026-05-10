@@ -1,0 +1,47 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .api.routes import chat, faqs, health, outbound, twilio
+from .config import get_settings
+from .database import init_db
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_db()
+    yield
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="Auris — Finance AI Voice Agent",
+        version="0.1.0",
+        description=(
+            "Inbound Twilio calls flow through a Pipecat voice pipeline. "
+            "An LLM router classifies caller intent into FAQ (answered via Moss "
+            "retrieval) or booking. /ws/chat exposes the same agent over text "
+            "for testing."
+        ),
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"] if settings.app_env == "local" else [settings.backend_url],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.include_router(health.router)
+    app.include_router(faqs.router)
+    app.include_router(twilio.router)
+    app.include_router(chat.router)
+    app.include_router(outbound.router)
+    return app
+
+
+app = create_app()
