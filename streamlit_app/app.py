@@ -1,10 +1,27 @@
 import os
 
+import httpx
 import streamlit as st
 
 st.set_page_config(page_title="Auris Admin", page_icon="🎧", layout="wide")
 
 DEFAULT_BACKEND = os.environ.get("BACKEND_URL", "http://localhost:8000")
+
+
+def _verify_admin_key(backend_url: str, key: str) -> tuple[bool, str]:
+    try:
+        resp = httpx.get(
+            f"{backend_url.rstrip('/')}/admin/auth/verify",
+            headers={"X-Admin-Key": key},
+            timeout=10.0,
+        )
+    except httpx.HTTPError as e:
+        return False, f"Could not reach backend at {backend_url}: {e}"
+    if resp.status_code == 200:
+        return True, ""
+    if resp.status_code == 401:
+        return False, "Invalid admin key"
+    return False, f"Unexpected response from backend ({resp.status_code})"
 
 
 def login_gate() -> bool:
@@ -20,9 +37,14 @@ def login_gate() -> bool:
             if not key:
                 st.error("Admin key required")
             else:
-                st.session_state["admin_key"] = key
-                st.session_state["backend_url"] = st.session_state.get("backend_url", DEFAULT_BACKEND)
-                st.rerun()
+                backend_url = st.session_state.get("backend_url", DEFAULT_BACKEND)
+                ok, err = _verify_admin_key(backend_url, key)
+                if not ok:
+                    st.error(err)
+                else:
+                    st.session_state["admin_key"] = key
+                    st.session_state["backend_url"] = backend_url
+                    st.rerun()
     return False
 
 

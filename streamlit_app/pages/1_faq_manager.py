@@ -1,3 +1,4 @@
+import httpx
 import streamlit as st
 from _shared import admin_client, require_session
 
@@ -8,6 +9,22 @@ st.title("FAQ Manager")
 st.caption("FAQs are persisted to the database AND indexed in Moss for retrieval during calls.")
 
 with admin_client(backend, key) as client:
+    if st.button("🔄 Sync from Moss", help="Import FAQs that exist in Moss but not in the local DB"):
+        try:
+            sr = client.post("/faqs/sync-from-moss")
+        except httpx.RequestError as e:
+            st.error(f"Backend unreachable: {e.__class__.__name__}.")
+        else:
+            if sr.status_code == 200:
+                data = sr.json()
+                st.success(
+                    f"Imported {data['imported']} · skipped {data['skipped']} "
+                    f"(Moss has {data['total_in_moss']})"
+                )
+                st.rerun()
+            else:
+                st.error(f"{sr.status_code}: {sr.text}")
+
     with st.expander("➕ Add a new FAQ", expanded=False):
         with st.form("create"):
             q = st.text_input("Question")
@@ -24,7 +41,13 @@ with admin_client(backend, key) as client:
                     else:
                         st.error(f"{r.status_code}: {r.text}")
 
-    r = client.get("/faqs")
+    try:
+        r = client.get("/faqs")
+    except httpx.RequestError as e:
+        st.error(f"Backend unreachable at {backend}: {e.__class__.__name__}.")
+        if st.button("Retry"):
+            st.rerun()
+        st.stop()
     if r.status_code != 200:
         st.error(f"Failed to load FAQs: {r.status_code} {r.text}")
         st.stop()

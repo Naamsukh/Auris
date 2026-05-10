@@ -7,6 +7,15 @@ from ...services.twilio_service import place_outbound_call
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
 
 
+@router.get(
+    "/auth/verify",
+    summary="Verify the admin key",
+    description="Returns 200 when the X-Admin-Key header matches the configured admin key.",
+)
+async def verify_admin_key() -> dict:
+    return {"ok": True}
+
+
 @router.post(
     "/outbound",
     summary="Place a test outbound call",

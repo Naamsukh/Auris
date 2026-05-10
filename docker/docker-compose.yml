@@ -18,6 +18,13 @@ services:
       # without rebuilding the image.
       - ../backend:/app/backend
       - auris-db:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
 
   streamlit:
     container_name: auris-streamlit
@@ -33,8 +40,10 @@ services:
       - "8501:8501"
     volumes:
       - ../streamlit_app:/app/streamlit_app
+    restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   auris-db:

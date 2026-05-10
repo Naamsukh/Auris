@@ -70,6 +70,17 @@ class MossService:
         await client.load_index(self._settings.moss_index_name)
         return doc_id
 
+    async def list_all_docs(self) -> list[tuple[str, str]]:
+        """Return all (doc_id, text) pairs in the configured index."""
+        from moss import GetDocumentsOptions  # type: ignore[import-not-found]
+
+        client = self._get_client()
+        await self.ensure_index()
+        docs = await client.get_docs(
+            self._settings.moss_index_name, GetDocumentsOptions()
+        )
+        return [(d.id, getattr(d, "text", "") or "") for d in docs]
+
     async def delete_doc(self, doc_id: str) -> None:
         client = self._get_client()
         await client.delete_docs(self._settings.moss_index_name, [doc_id])
