@@ -43,24 +43,6 @@ VOICE_SYSTEM = (
 )
 
 
-SUBMIT_BOOKING_SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "submit_booking",
-        "description": "Persist a booking once name, datetime, and reason are collected.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "datetime_iso": {"type": "string"},
-                "reason": {"type": "string"},
-            },
-            "required": ["name", "datetime_iso", "reason"],
-        },
-    },
-}
-
-
 async def _record_transcript(call_sid: str, role: str, text: str, caller: str | None) -> None:
     async with AsyncSessionLocal() as s:
         s.add(CallTranscript(call_sid=call_sid, caller_number=caller, role=role, text=text))
@@ -71,23 +53,27 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     """Build and run the Pipecat pipeline for a single Twilio call."""
     settings = get_settings()
 
+    from pipecat.adapters.schemas.function_schema import FunctionSchema
+    from pipecat.adapters.schemas.tools_schema import ToolsSchema
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.frames.frames import (
         Frame,
         LLMMessagesAppendFrame,
         TranscriptionFrame,
         TTSSpeakFrame,
+        TTSTextFrame,
     )
     from pipecat.pipeline.pipeline import Pipeline
     from pipecat.pipeline.runner import PipelineRunner
     from pipecat.pipeline.task import PipelineParams, PipelineTask
-    from pipecat.processors.aggregators.openai_llm_context import OpenAILLMContext
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
     from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
     from pipecat.serializers.twilio import TwilioFrameSerializer
     from pipecat.services.deepgram.stt import DeepgramSTTService
     from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
     from pipecat.services.groq.llm import GroqLLMService
-    from pipecat.transports.network.fastapi_websocket import (
+    from pipecat.transports.websocket.fastapi import (
         FastAPIWebsocketParams,
         FastAPIWebsocketTransport,
     )
@@ -132,6 +118,23 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     caller_number = start_data.get("start", {}).get("customParameters", {}).get("From")
     stream_sid = start_data.get("start", {}).get("streamSid", "")
 
+    class TranscriptRecorder(FrameProcessor):
+        """Persists final user transcripts and assistant TTS text to the DB."""
+
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            if isinstance(frame, TranscriptionFrame):
+                text = (getattr(frame, "text", "") or "").strip()
+                if text:
+                    asyncio.create_task(_record_transcript(call_sid, "user", text, caller_number))
+            elif isinstance(frame, TTSTextFrame):
+                text = (getattr(frame, "text", "") or "").strip()
+                if text:
+                    asyncio.create_task(
+                        _record_transcript(call_sid, "assistant", text, caller_number)
+                    )
+            await self.push_frame(frame, direction)
+
     serializer = TwilioFrameSerializer(stream_sid=stream_sid)
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
@@ -152,14 +155,25 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     llm = GroqLLMService(api_key=settings.groq_api_key, model=settings.groq_model)
 
     moss_injector = MossContextInjector(top_k=5)
+    transcript_recorder = TranscriptRecorder()
 
-    context = OpenAILLMContext(
-        messages=[{"role": "system", "content": VOICE_SYSTEM}],
-        tools=[SUBMIT_BOOKING_SCHEMA],
+    submit_booking_schema = FunctionSchema(
+        name="submit_booking",
+        description="Persist a booking once name, datetime, and reason are collected.",
+        properties={
+            "name": {"type": "string"},
+            "datetime_iso": {"type": "string"},
+            "reason": {"type": "string"},
+        },
+        required=["name", "datetime_iso", "reason"],
     )
-    context_aggregator = llm.create_context_aggregator(context)
 
-    @llm.function("submit_booking")
+    context = LLMContext(
+        messages=[{"role": "system", "content": VOICE_SYSTEM}],
+        tools=ToolsSchema(standard_tools=[submit_booking_schema]),
+    )
+    context_aggregator = LLMContextAggregatorPair(context)
+
     async def _submit_booking_handler(params):  # type: ignore[no-untyped-def]
         args = params.arguments
         try:
@@ -187,6 +201,8 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
             logger.exception("submit_booking failed")
             await params.result_callback({"ok": False, "error": str(e)})
 
+    llm.register_function("submit_booking", _submit_booking_handler)
+
     pipeline = Pipeline(
         [
             transport.input(),
@@ -195,15 +211,13 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
             moss_injector,
             llm,
             tts,
+            transcript_recorder,
             transport.output(),
             context_aggregator.assistant(),
         ]
     )
 
-    task = PipelineTask(
-        pipeline,
-        params=PipelineParams(allow_interruptions=True),
-    )
+    task = PipelineTask(pipeline, params=PipelineParams())
 
     @transport.event_handler("on_client_connected")
     async def _greet(_transport, _client):  # type: ignore[no-untyped-def]
@@ -218,18 +232,6 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
                 )
             ]
         )
-
-    @stt.event_handler("on_transcription")
-    async def _on_user_transcript(_service, frame):  # type: ignore[no-untyped-def]
-        text = getattr(frame, "text", "") or ""
-        if text.strip():
-            asyncio.create_task(_record_transcript(call_sid, "user", text, caller_number))
-
-    @tts.event_handler("on_text_frame")
-    async def _on_assistant_text(_service, frame):  # type: ignore[no-untyped-def]
-        text = getattr(frame, "text", "") or ""
-        if text.strip():
-            asyncio.create_task(_record_transcript(call_sid, "assistant", text, caller_number))
 
     runner = PipelineRunner()
     await runner.run(task)

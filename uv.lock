@@ -273,7 +273,7 @@ dependencies = [
     { name = "groq" },
     { name = "httpx" },
     { name = "moss" },
-    { name = "pipecat-ai", extra = ["daily", "deepgram", "elevenlabs", "groq"] },
+    { name = "pipecat-ai", extra = ["deepgram", "elevenlabs", "groq", "websocket"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
@@ -299,7 +299,7 @@ requires-dist = [
     { name = "groq", specifier = ">=0.11" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "moss", specifier = ">=1.0.0" },
-    { name = "pipecat-ai", extras = ["daily", "deepgram", "elevenlabs", "groq", "silero"], specifier = ">=0.0.50" },
+    { name = "pipecat-ai", extras = ["deepgram", "elevenlabs", "groq", "silero", "websocket"], specifier = "==1.1.0" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "python-dotenv", specifier = ">=1.0" },
@@ -436,17 +436,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44", size = 27697, upload-time = "2022-10-25T02:36:22.414Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", size = 25335, upload-time = "2022-10-25T02:36:20.889Z" },
-]
-
-[[package]]
-name = "daily-python"
-version = "0.28.1"
-source = { registry = "https://pypi.org/simple" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c0/63/9321ec71b9dc2c1493c2563da994f69e96b36f0455fbc6a5d6a28891f5a7/daily_python-0.28.1-cp37-abi3-macosx_10_15_x86_64.whl", hash = "sha256:4a3cc675beb8405540ed85de517dffd1c115835dce986abd9b3d06bd222f6f5e", size = 13352100, upload-time = "2026-05-07T23:11:45.575Z" },
-    { url = "https://files.pythonhosted.org/packages/1b/eb/e28839c206a586e10b03db7dc99dd978fa615cf3d78d644c836270ae987c/daily_python-0.28.1-cp37-abi3-macosx_11_0_arm64.whl", hash = "sha256:b873df4e219588fe154b7d5cb9e6938d400992cf9813995b6e63f84a9e331919", size = 11886300, upload-time = "2026-05-07T23:11:48.585Z" },
-    { url = "https://files.pythonhosted.org/packages/8d/ab/4d2f50f15e21ecbfa136f87cf07714601e1c78151ba61fe9a17eeaaa6af0/daily_python-0.28.1-cp37-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:0ef8375cbc78ffe59966a8ff5b2563c196b0d740cff0b76e6156851d71301b00", size = 13951479, upload-time = "2026-05-07T23:11:51.276Z" },
-    { url = "https://files.pythonhosted.org/packages/48/e5/67fad868676422f38de82be4a8bc0ca0e425b35ff64a5ae05c152bd98d82/daily_python-0.28.1-cp37-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:f333b1c8614fef4b5802e7651c11160c8e7ccae1e440493c0d5f0aca60e09089", size = 14481540, upload-time = "2026-05-07T23:11:53.767Z" },
 ]
 
 [[package]]
@@ -1563,9 +1552,6 @@ wheels = [
 ]
 
 [package.optional-dependencies]
-daily = [
-    { name = "daily-python" },
-]
 deepgram = [
     { name = "deepgram-sdk" },
     { name = "websockets" },
@@ -1575,6 +1561,10 @@ elevenlabs = [
 ]
 groq = [
     { name = "groq" },
+]
+websocket = [
+    { name = "fastapi" },
+    { name = "websockets" },
 ]
 
 [[package]]
