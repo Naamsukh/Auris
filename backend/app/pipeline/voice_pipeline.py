@@ -70,7 +70,7 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
     from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
     from pipecat.serializers.twilio import TwilioFrameSerializer
-    from pipecat.services.deepgram.stt import DeepgramSTTService
+    from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
     from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
     from pipecat.services.groq.llm import GroqLLMService
     from pipecat.transports.websocket.fastapi import (
@@ -160,7 +160,7 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
         ),
     )
 
-    stt = DeepgramSTTService(api_key=settings.deepgram_api_key)
+    stt = DeepgramFluxSTTService(api_key=settings.deepgram_api_key)
     tts = ElevenLabsTTSService(
         api_key=settings.elevenlabs_api_key,
         voice_id=settings.elevenlabs_voice_id,
