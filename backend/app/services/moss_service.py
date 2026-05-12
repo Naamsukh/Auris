@@ -56,14 +56,14 @@ class MossService:
             self._index_loaded = True
 
     async def upsert_doc(self, text: str, doc_id: str | None = None) -> str:
-        from moss import MutationOptions  # type: ignore[import-not-found]
+        from moss import DocumentInfo, MutationOptions  # type: ignore[import-not-found]
 
         client = self._get_client()
         await self.ensure_index()
         doc_id = doc_id or str(uuid.uuid4())
         await client.add_docs(
             self._settings.moss_index_name,
-            [{"id": doc_id, "text": text}],
+            [DocumentInfo(id=doc_id, text=text)],
             MutationOptions(upsert=True),
         )
         # Reload so freshly added docs become queryable.
