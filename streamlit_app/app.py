@@ -69,6 +69,7 @@ def main() -> None:
         "- **FAQ Manager** — upload, edit, and delete FAQs (indexed in Moss)\n"
         "- **Outbound Call** — trigger a test call via Twilio\n"
         "- **Chat** — text-only chat with the agent (bypasses STT/TTS)\n"
+        "- **Bookings** — view appointments captured during calls\n"
     )
 
 
