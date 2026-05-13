@@ -16,18 +16,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from datetime import UTC, datetime
 
 from fastapi import WebSocket
+from loguru import logger
 
 from ..agents.booking_agent import _persist as persist_booking
 from ..config import get_settings
 from ..database import AsyncSessionLocal
 from ..models import CallTranscript
 from ..services.moss_service import get_moss_service
-
-logger = logging.getLogger(__name__)
 
 
 VOICE_SYSTEM = f"""\
@@ -134,13 +132,13 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
                 try:
                     snippets = await moss_service.query(user_text, top_k=self._top_k)
                 except Exception as e:  # noqa: BLE001
-                    logger.warning("Moss query failed: %s", e)
+                    logger.warning("Moss query failed: {}", e)
                     snippets = []
                 logger.info(
-                    "Moss retrieval | query=%r | hits=%d", user_text, len(snippets)
+                    "Moss retrieval | query={!r} | hits={}", user_text, len(snippets)
                 )
                 for i, s in enumerate(snippets, 1):
-                    logger.info("  [%d] %s", i, s.replace("\n", " | ")[:300])
+                    logger.info("  [{}] {}", i, s.replace("\n", " | ")[:300])
                 if snippets:
                     ctx = "Retrieved context:\n" + "\n---\n".join(snippets)
                     await self.push_frame(
@@ -264,7 +262,7 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
                 text = getattr(frame, "text", None)
                 confidence = getattr(frame, "confidence", None)
                 logger.info(
-                    "STT frame | type=%s | text=%r | confidence=%s",
+                    "STT frame | type={} | text={!r} | confidence={}",
                     cls_name,
                     text,
                     confidence,
