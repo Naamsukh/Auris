@@ -308,6 +308,26 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     moss_injector = MossContextInjector(top_k=5)
     transcript_recorder = TranscriptRecorder()
 
+    class ContextTrimmer(FrameProcessor):
+        """Caps `context.messages` to the original system prompt + the last N
+        messages so Groq calls stay small as the call gets longer. Runs after
+        the user aggregator (which appends the current user turn) and before
+        the LLM so trimming applies to the call about to be made.
+        """
+
+        def __init__(self, keep_recent: int = 10):
+            super().__init__()
+            self._keep_recent = keep_recent
+
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            msgs = context.messages
+            if len(msgs) > 1 + self._keep_recent:
+                context.messages[:] = [msgs[0]] + msgs[-self._keep_recent:]
+            await self.push_frame(frame, direction)
+
+    context_trimmer = ContextTrimmer(keep_recent=10)
+
     submit_booking_schema = FunctionSchema(
         name="submit_booking",
         description="Persist a booking once name, datetime, and reason are collected.",
@@ -365,6 +385,7 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
             # append arrives after the LLM call has already started.
             moss_injector,
             context_aggregator.user(),
+            context_trimmer,
             llm,
             tts,
             transcript_recorder,
