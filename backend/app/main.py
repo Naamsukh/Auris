@@ -1,11 +1,18 @@
+import sys
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from loguru import logger
 
 from .api.routes import bookings, chat, faqs, health, outbound, twilio
 from .config import get_settings
 from .database import init_db
+
+# Route loguru writes through a background thread so log I/O can't stall the
+# voice pipeline's audio/LLM hot path. Default sink writes stderr synchronously.
+logger.remove()
+logger.add(sys.stderr, enqueue=True)
 
 
 @asynccontextmanager
