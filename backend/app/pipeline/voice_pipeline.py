@@ -251,6 +251,27 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     )
     llm = GroqLLMService(api_key=settings.groq_api_key, model=settings.groq_model)
 
+    class STTDebugLogger(FrameProcessor):
+        """Logs every TranscriptionFrame (and InterimTranscriptionFrame if present)
+        that the STT emits, so we can tell whether the STT is producing empty/no
+        transcripts when the aggregator times out without an LLM call.
+        """
+
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            cls_name = type(frame).__name__
+            if "Transcription" in cls_name:
+                text = getattr(frame, "text", None)
+                confidence = getattr(frame, "confidence", None)
+                logger.info(
+                    "STT frame | type=%s | text=%r | confidence=%s",
+                    cls_name,
+                    text,
+                    confidence,
+                )
+            await self.push_frame(frame, direction)
+
+    stt_debug = STTDebugLogger()
     moss_injector = MossContextInjector(top_k=5)
     transcript_recorder = TranscriptRecorder()
 
@@ -304,6 +325,7 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
         [
             transport.input(),
             stt,
+            stt_debug,
             # Inject retrieved Moss context BEFORE the user aggregator so the
             # LLMMessagesAppendFrame is folded into the context the LLM sees
             # on this turn — otherwise the aggregator fires first and the
