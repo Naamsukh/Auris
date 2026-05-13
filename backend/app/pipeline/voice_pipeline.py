@@ -111,6 +111,23 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
 
     moss_service = get_moss_service()
 
+    # Phrases that mark the bot's most recent assistant turn as a booking
+    # slot-fill question. When the bot last asked "what's your name?" / "what
+    # date?" / "what's the reason?", the next user utterance is a slot value,
+    # not an FAQ question — skipping Moss saves ~100-500ms per turn.
+    # Tradeoff: if a caller asks an FAQ mid-booking ("wait, what are your
+    # fees?"), we'll answer without retrieved context. Acceptable.
+    _BOOKING_SLOT_PHRASES = (
+        "full name",
+        "your name",
+        "what date",
+        "what time",
+        "when would",
+        "reason for",
+        "what's the meeting",
+        "meeting about",
+    )
+
     class MossContextInjector(FrameProcessor):
         """Queries Moss on each user transcription and prepends retrieved
         snippets to the LLM context as a system message before the LLM runs.
@@ -119,6 +136,17 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
         def __init__(self, top_k: int = 5):
             super().__init__()
             self._top_k = top_k
+
+        def _last_turn_was_booking_slot(self) -> bool:
+            for msg in reversed(context.messages):
+                if msg.get("role") != "assistant":
+                    continue
+                content = msg.get("content")
+                text = content.lower() if isinstance(content, str) else ""
+                if "?" not in text:
+                    return False
+                return any(p in text for p in _BOOKING_SLOT_PHRASES)
+            return False
 
         async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
             await super().process_frame(frame, direction)
@@ -129,22 +157,25 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
                 and getattr(frame, "text", "").strip()
             ):
                 user_text = frame.text.strip()
-                try:
-                    snippets = await moss_service.query(user_text, top_k=self._top_k)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning("Moss query failed: {}", e)
-                    snippets = []
-                logger.info(
-                    "Moss retrieval | query={!r} | hits={}", user_text, len(snippets)
-                )
-                for i, s in enumerate(snippets, 1):
-                    logger.info("  [{}] {}", i, s.replace("\n", " | ")[:300])
-                if snippets:
-                    ctx = "Retrieved context:\n" + "\n---\n".join(snippets)
-                    await self.push_frame(
-                        LLMMessagesAppendFrame(messages=[{"role": "system", "content": ctx}]),
-                        direction,
+                if self._last_turn_was_booking_slot():
+                    logger.info("Moss skipped (booking slot turn) | query={!r}", user_text)
+                else:
+                    try:
+                        snippets = await moss_service.query(user_text, top_k=self._top_k)
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning("Moss query failed: {}", e)
+                        snippets = []
+                    logger.info(
+                        "Moss retrieval | query={!r} | hits={}", user_text, len(snippets)
                     )
+                    for i, s in enumerate(snippets, 1):
+                        logger.info("  [{}] {}", i, s.replace("\n", " | ")[:300])
+                    if snippets:
+                        ctx = "Retrieved context:\n" + "\n---\n".join(snippets)
+                        await self.push_frame(
+                            LLMMessagesAppendFrame(messages=[{"role": "system", "content": ctx}]),
+                            direction,
+                        )
 
             await self.push_frame(frame, direction)
 
@@ -221,7 +252,7 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
             vad_analyzer=SileroVADAnalyzer(
                 params=VADParams(
                     confidence=0.9,
-                    start_secs=0.6,
+                    start_secs=0.2,
                     stop_secs=0.2,
                     min_volume=0.7,
                 ),
@@ -240,6 +271,10 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     tts = ElevenLabsTTSService(
         api_key=settings.elevenlabs_api_key,
         settings=ElevenLabsTTSService.Settings(
+            # Flash v2.5: ~75ms time-to-first-byte vs ~300ms on Multilingual v2.
+            # Quality is good enough for a receptionist voice and the latency
+            # win is felt on every single bot turn.
+            model="eleven_flash_v2_5",
             voice=settings.elevenlabs_voice_id,
             stability=0.4,
             similarity_boost=0.75,
