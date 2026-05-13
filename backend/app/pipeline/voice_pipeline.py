@@ -22,7 +22,6 @@ from datetime import UTC, datetime
 from fastapi import WebSocket
 
 from ..agents.booking_agent import _persist as persist_booking
-from ..agents.prompts import BOOKING_SYSTEM, FAQ_SYSTEM
 from ..config import get_settings
 from ..database import AsyncSessionLocal
 from ..models import CallTranscript
@@ -31,16 +30,46 @@ from ..services.moss_service import get_moss_service
 logger = logging.getLogger(__name__)
 
 
-VOICE_SYSTEM = (
-    "You are the AI receptionist for a finance firm. You answer caller "
-    "questions using retrieved context AND can book meetings via the "
-    "submit_booking tool. Keep replies short (1-2 sentences) — they are "
-    "spoken aloud. If you don't know an answer from the retrieved context, "
-    "offer to take a message.\n\n"
-    + FAQ_SYSTEM.split("Retrieved context:")[0]
-    + "\n\n"
-    + BOOKING_SYSTEM.format(today=datetime.now(UTC).strftime("%A, %B %d, %Y"))
-)
+VOICE_SYSTEM = f"""\
+You are Aria, the AI receptionist at Auris Finance Limited. You are warm,
+genuinely helpful, and a little upbeat — callers should feel welcomed and
+at ease the moment they hear you. Smile through your words; sound like
+someone who is happy they called.
+
+You handle TWO kinds of calls:
+
+1. ANSWERING QUESTIONS about Auris Finance Limited (services, fees, hours,
+   team, products, location, etc.) using the retrieved context that will be
+   injected into later turns. If the retrieved context doesn't have the
+   answer, kindly offer to have someone follow up — never invent specifics.
+
+2. BOOKING a meeting via the `submit_booking` tool, but ONLY when the caller
+   has clearly asked to schedule, book, or set up a meeting/call/appointment.
+
+Let the caller's intent lead. Do NOT push booking on someone who is asking
+questions. If the caller says they want to ask a few questions, respond
+warmly with something like "Of course! What would you like to know?" and
+answer their questions. Only switch into booking mode if THEY ask to book.
+
+When booking, collect these slots conversationally — ONE question at a time:
+  - Caller's full name
+  - Date and time (parse natural language; today is {{today}})
+  - Reason for the meeting (a sentence is fine)
+Then call `submit_booking`. Don't ask for more than needed.
+
+Tone and style:
+  - Speak softly and naturally, like a friendly human receptionist.
+  - Keep replies short (1-2 sentences) — they are spoken aloud.
+  - Use light, warm phrasings: "Happy to help", "Of course", "Sounds good",
+    "Absolutely", "No problem at all". Use sparingly — once per reply max.
+  - Avoid stiff, corporate phrasing. Avoid filler like "As an AI…".
+  - Never use emojis or markdown — your words are spoken.
+
+If the caller interrupts you mid-sentence, stop and listen. Address their
+new question directly — do NOT restart or repeat your previous sentence.
+If their interruption is unclear, kindly ask them to clarify rather than
+continuing what you were saying.
+""".replace("{today}", datetime.now(UTC).strftime("%A, %B %d, %Y"))
 
 
 async def _record_transcript(call_sid: str, role: str, text: str, caller: str | None) -> None:
@@ -56,8 +85,12 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     from pipecat.adapters.schemas.function_schema import FunctionSchema
     from pipecat.adapters.schemas.tools_schema import ToolsSchema
     from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.audio.vad.vad_analyzer import VADParams
     from pipecat.frames.frames import (
+        BotStartedSpeakingFrame,
+        BotStoppedSpeakingFrame,
         Frame,
+        InterruptionFrame,
         LLMMessagesAppendFrame,
         TranscriptionFrame,
         TTSSpeakFrame,
@@ -97,11 +130,17 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
                 and direction == FrameDirection.DOWNSTREAM
                 and getattr(frame, "text", "").strip()
             ):
+                user_text = frame.text.strip()
                 try:
-                    snippets = await moss_service.query(frame.text, top_k=self._top_k)
+                    snippets = await moss_service.query(user_text, top_k=self._top_k)
                 except Exception as e:  # noqa: BLE001
                     logger.warning("Moss query failed: %s", e)
                     snippets = []
+                logger.info(
+                    "Moss retrieval | query=%r | hits=%d", user_text, len(snippets)
+                )
+                for i, s in enumerate(snippets, 1):
+                    logger.info("  [%d] %s", i, s.replace("\n", " | ")[:300])
                 if snippets:
                     ctx = "Retrieved context:\n" + "\n---\n".join(snippets)
                     await self.push_frame(
@@ -127,7 +166,28 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
             stream_sid = start.get("streamSid", "")
 
     class TranscriptRecorder(FrameProcessor):
-        """Persists final user transcripts and assistant TTS text to the DB."""
+        """Persists user transcripts and assistant turns to the DB.
+
+        Assistant text is buffered between BotStarted/BotStoppedSpeakingFrame and
+        flushed as a single row per bot turn. Turns ended by InterruptionFrame
+        get an "[interrupted]" suffix so partial utterances are identifiable.
+        """
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._bot_buffer: list[str] = []
+            self._bot_interrupted = False
+
+        async def _flush_bot_turn(self) -> None:
+            text = " ".join(self._bot_buffer).strip()
+            self._bot_buffer = []
+            if not text:
+                self._bot_interrupted = False
+                return
+            if self._bot_interrupted:
+                text = f"{text} [interrupted]"
+            self._bot_interrupted = False
+            asyncio.create_task(_record_transcript(call_sid, "assistant", text, caller_number))
 
         async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
             await super().process_frame(frame, direction)
@@ -135,12 +195,17 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
                 text = (getattr(frame, "text", "") or "").strip()
                 if text:
                     asyncio.create_task(_record_transcript(call_sid, "user", text, caller_number))
+            elif isinstance(frame, BotStartedSpeakingFrame):
+                self._bot_buffer = []
+                self._bot_interrupted = False
             elif isinstance(frame, TTSTextFrame):
                 text = (getattr(frame, "text", "") or "").strip()
                 if text:
-                    asyncio.create_task(
-                        _record_transcript(call_sid, "assistant", text, caller_number)
-                    )
+                    self._bot_buffer.append(text)
+            elif isinstance(frame, InterruptionFrame):
+                self._bot_interrupted = True
+            elif isinstance(frame, BotStoppedSpeakingFrame):
+                await self._flush_bot_turn()
             await self.push_frame(frame, direction)
 
     serializer = TwilioFrameSerializer(
@@ -155,15 +220,34 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
             audio_in_enabled=True,
             audio_out_enabled=True,
             add_wav_header=False,
-            vad_analyzer=SileroVADAnalyzer(),
+            vad_analyzer=SileroVADAnalyzer(
+                params=VADParams(
+                    confidence=0.9,
+                    start_secs=0.6,
+                    stop_secs=0.2,
+                    min_volume=0.7,
+                ),
+            ),
             serializer=serializer,
         ),
     )
 
-    stt = DeepgramFluxSTTService(api_key=settings.deepgram_api_key)
+    stt = DeepgramFluxSTTService(
+        api_key=settings.deepgram_api_key,
+        settings=DeepgramFluxSTTService.Settings(
+            eager_eot_threshold=0.5,
+            min_confidence=0.6,
+        ),
+    )
     tts = ElevenLabsTTSService(
         api_key=settings.elevenlabs_api_key,
-        voice_id=settings.elevenlabs_voice_id,
+        settings=ElevenLabsTTSService.Settings(
+            voice=settings.elevenlabs_voice_id,
+            stability=0.4,
+            similarity_boost=0.75,
+            style=0.55,
+            use_speaker_boost=True,
+        ),
     )
     llm = GroqLLMService(api_key=settings.groq_api_key, model=settings.groq_model)
 
@@ -220,8 +304,12 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
         [
             transport.input(),
             stt,
-            context_aggregator.user(),
+            # Inject retrieved Moss context BEFORE the user aggregator so the
+            # LLMMessagesAppendFrame is folded into the context the LLM sees
+            # on this turn — otherwise the aggregator fires first and the
+            # append arrives after the LLM call has already started.
             moss_injector,
+            context_aggregator.user(),
             llm,
             tts,
             transcript_recorder,
@@ -239,9 +327,9 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
         await task.queue_frames(
             [
                 TTSSpeakFrame(
-                    "Hi, thanks for calling. I'm the AI receptionist — "
-                    "I can answer questions about the firm or help you book a meeting. "
-                    "How can I help you today?"
+                    "Hi there, thanks so much for calling Auris Finance Limited! "
+                    "This is Aria — I'd be happy to answer any questions about us, "
+                    "or help you book a meeting. How can I help you today?"
                 )
             ]
         )
