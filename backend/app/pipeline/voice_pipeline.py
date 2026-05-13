@@ -98,12 +98,16 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
     from pipecat.pipeline.runner import PipelineRunner
     from pipecat.pipeline.task import PipelineParams, PipelineTask
     from pipecat.processors.aggregators.llm_context import LLMContext
-    from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+    from pipecat.processors.aggregators.llm_response_universal import (
+        LLMContextAggregatorPair,
+        LLMUserAggregatorParams,
+    )
     from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
     from pipecat.serializers.twilio import TwilioFrameSerializer
     from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
     from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
     from pipecat.services.groq.llm import GroqLLMService
+    from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
     from pipecat.transports.websocket.fastapi import (
         FastAPIWebsocketParams,
         FastAPIWebsocketTransport,
@@ -354,7 +358,19 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
         messages=[{"role": "system", "content": VOICE_SYSTEM}],
         tools=ToolsSchema(standard_tools=[submit_booking_schema]),
     )
-    context_aggregator = LLMContextAggregatorPair(context)
+    # Deepgram Flux already broadcasts UserStartedSpeakingFrame / UserStoppedSpeakingFrame
+    # at start- and end-of-turn, so use ExternalUserTurnStrategies to drive the user
+    # aggregator off those frames. The default (VAD + TranscriptionUserTurnStartStrategy
+    # + TurnAnalyzerUserTurnStopStrategy) opens the turn only when a transcription
+    # arrives — for very short utterances Deepgram's end-of-turn fires before/with the
+    # transcription, leaving the stop strategy with no state and falling through to a
+    # 5s timeout with strategy=None, which drops the user message.
+    context_aggregator = LLMContextAggregatorPair(
+        context,
+        user_params=LLMUserAggregatorParams(
+            user_turn_strategies=ExternalUserTurnStrategies(),
+        ),
+    )
 
     async def _submit_booking_handler(params):  # type: ignore[no-untyped-def]
         args = params.arguments
