@@ -282,7 +282,18 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
             use_speaker_boost=True,
         ),
     )
-    llm = GroqLLMService(api_key=settings.groq_api_key, model=settings.groq_model)
+    # Retry behavior on Groq calls:
+    #   - The underlying OpenAI SDK retries up to 2x (default `max_retries=2`)
+    #     on connection errors, 408/409/429, and 5xx — with exponential backoff.
+    #   - `retry_on_timeout=True` adds one more retry path: if the call stalls
+    #     past `retry_timeout_secs`, pipecat cancels and retries once without
+    #     a timeout. Useful when Groq accepts the request but doesn't stream.
+    llm = GroqLLMService(
+        api_key=settings.groq_api_key,
+        model=settings.groq_model,
+        retry_on_timeout=True,
+        retry_timeout_secs=8.0,
+    )
 
     class STTDebugLogger(FrameProcessor):
         """Logs every TranscriptionFrame (and InterimTranscriptionFrame if present)
