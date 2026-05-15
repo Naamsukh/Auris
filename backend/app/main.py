@@ -27,10 +27,10 @@ def create_app() -> FastAPI:
         title="Auris — Finance AI Voice Agent",
         version="0.1.0",
         description=(
-            "Inbound Twilio calls flow through a Pipecat voice pipeline. "
-            "An LLM router classifies caller intent into FAQ (answered via Moss "
-            "retrieval) or booking. /ws/chat exposes the same agent over text "
-            "for testing."
+            "Inbound Twilio calls flow through a Pipecat voice pipeline; the "
+            "LLM self-routes via tool selection (Moss-retrieved FAQs vs the "
+            "submit_booking tool). The /chat HTTP API exposes the same agent "
+            "over text with persistent sessions for testing and admin use."
         ),
         lifespan=lifespan,
     )

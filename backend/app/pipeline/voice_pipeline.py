@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from fastapi import WebSocket
 from loguru import logger
 
-from ..agents.booking_agent import _persist as persist_booking
+from ..agents.booking_agent import persist_booking
 from ..config import get_settings
 from ..database import AsyncSessionLocal
 from ..models import CallTranscript

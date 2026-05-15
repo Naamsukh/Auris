@@ -21,7 +21,7 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 
 async def init_db() -> None:
-    from .models import booking, faq, transcript  # noqa: F401  register mappers
+    from .models import booking, chat, faq, transcript  # noqa: F401  register mappers
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
