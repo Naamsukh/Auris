@@ -2,12 +2,32 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import Response
 
+from ...config import get_settings
 from ...pipeline.voice_pipeline import run_voice_pipeline
+from ...services.twilio_service import _build_stream_twiml
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["twilio"])
+
+
+@router.post("/incoming-call")
+async def incoming_call() -> Response:
+    """TwiML webhook Twilio hits when an inbound call arrives.
+
+    Returns a `<Connect><Stream>` document pointing at the same WSS endpoint
+    used for outbound calls, so the existing pipeline handles both directions.
+    """
+    s = get_settings()
+    if not s.twilio_websocket_url:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "TWILIO_WEBSOCKET_URL not set (need a public wss:// URL for audio)",
+        )
+    ws_url = s.twilio_websocket_url.rstrip("/") + "/ws/twilio"
+    return Response(content=_build_stream_twiml(ws_url), media_type="application/xml")
 
 
 @router.websocket("/ws/twilio")
