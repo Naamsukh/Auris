@@ -221,6 +221,10 @@ async def run_voice_pipeline(
             media_format = start.get("media_format", {}) or {}
             inbound_encoding = media_format.get("encoding", "PCMU")
             outbound_encoding = inbound_encoding
+            logger.info(
+                "Telnyx start | stream_id={!r} | call_control_id={!r} | encoding={!r} | media_format={} | start_keys={}",
+                stream_sid, call_control_id, inbound_encoding, media_format, list(start.keys()),
+            )
 
     class TranscriptRecorder(FrameProcessor):
         """Persists user transcripts and assistant turns to the DB.
