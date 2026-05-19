@@ -1,8 +1,8 @@
-"""Pipecat voice pipeline for Twilio Media Streams.
+"""Pipecat voice pipeline for Twilio / Telnyx Media Streams.
 
 Wires:
-    Twilio (mu-law audio) -> STT (Deepgram) -> MossContextInjector ->
-    Groq LLM (with submit_booking tool) -> TTS (ElevenLabs) -> Twilio.
+    <provider> (mu-law audio) -> STT (Deepgram) -> MossContextInjector ->
+    Groq LLM (with submit_booking tool) -> TTS (ElevenLabs) -> <provider>.
 
 The MossContextInjector is a custom FrameProcessor that intercepts each final
 user transcription, queries the Moss SDK, and injects the retrieved snippets
@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import WebSocket
 from loguru import logger
@@ -76,8 +77,16 @@ async def _record_transcript(call_sid: str, role: str, text: str, caller: str | 
         await s.commit()
 
 
-async def run_voice_pipeline(websocket: WebSocket) -> None:
-    """Build and run the Pipecat pipeline for a single Twilio call."""
+async def run_voice_pipeline(
+    websocket: WebSocket,
+    provider: Literal["twilio", "telnyx"] = "twilio",
+) -> None:
+    """Build and run the Pipecat pipeline for a single call.
+
+    `provider` selects how the WS handshake is parsed and which Pipecat
+    serializer is used. The rest of the pipeline (STT, LLM, TTS, Moss,
+    transcript persistence) is identical across providers.
+    """
     settings = get_settings()
 
     from pipecat.adapters.schemas.function_schema import FunctionSchema
@@ -103,6 +112,7 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
         LLMUserAggregatorParams,
     )
     from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+    from pipecat.serializers.telnyx import TelnyxFrameSerializer
     from pipecat.serializers.twilio import TwilioFrameSerializer
     from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
     from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
@@ -183,20 +193,34 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
 
             await self.push_frame(frame, direction)
 
-    # Twilio Media Streams sends "connected" first, then "start" with the
-    # stream/call metadata. Skip non-start frames until we have a streamSid —
-    # otherwise audio sent back to Twilio gets silently dropped.
+    # Both Twilio and Telnyx send "connected" first, then "start" with the
+    # stream/call metadata. The field names differ between providers, so we
+    # branch on `provider` to extract the right ids. We skip non-start frames
+    # until we have a stream id — otherwise outbound audio gets silently dropped.
     call_sid = "unknown"
-    caller_number = None
+    caller_number: str | None = None
     stream_sid = ""
+    call_control_id = ""  # telnyx-only, used for auto hang-up
+    inbound_encoding = "PCMU"
+    outbound_encoding = "PCMU"
     while not stream_sid:
         msg = await websocket.receive_text()
         data = json.loads(msg)
-        if data.get("event") == "start":
-            start = data.get("start", {})
+        if data.get("event") != "start":
+            continue
+        start = data.get("start", {})
+        if provider == "twilio":
             call_sid = start.get("callSid", "unknown")
             caller_number = start.get("customParameters", {}).get("From")
             stream_sid = start.get("streamSid", "")
+        else:  # telnyx
+            call_control_id = start.get("call_control_id", "")
+            call_sid = call_control_id or "unknown"
+            caller_number = start.get("from") or start.get("From")
+            stream_sid = data.get("stream_id") or start.get("stream_id", "")
+            media_format = start.get("media_format", {}) or {}
+            inbound_encoding = media_format.get("encoding", "PCMU")
+            outbound_encoding = inbound_encoding
 
     class TranscriptRecorder(FrameProcessor):
         """Persists user transcripts and assistant turns to the DB.
@@ -241,12 +265,21 @@ async def run_voice_pipeline(websocket: WebSocket) -> None:
                 await self._flush_bot_turn()
             await self.push_frame(frame, direction)
 
-    serializer = TwilioFrameSerializer(
-        stream_sid=stream_sid,
-        call_sid=call_sid,
-        account_sid=settings.twilio_account_sid,
-        auth_token=settings.twilio_auth_token,
-    )
+    if provider == "twilio":
+        serializer = TwilioFrameSerializer(
+            stream_sid=stream_sid,
+            call_sid=call_sid,
+            account_sid=settings.twilio_account_sid,
+            auth_token=settings.twilio_auth_token,
+        )
+    else:
+        serializer = TelnyxFrameSerializer(
+            stream_id=stream_sid,
+            outbound_encoding=outbound_encoding,
+            inbound_encoding=inbound_encoding,
+            call_control_id=call_control_id,
+            api_key=settings.telnyx_api_key,
+        )
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(

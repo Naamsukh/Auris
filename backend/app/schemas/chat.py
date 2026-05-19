@@ -10,3 +10,4 @@ class ChatMessage(BaseModel):
 
 class OutboundCallRequest(BaseModel):
     to_number: str
+    provider: Literal["twilio", "telnyx"] = "telnyx"

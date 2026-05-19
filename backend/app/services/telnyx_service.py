@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+import logging
+
+import httpx
+
+from ..config import get_settings
+
+logger = logging.getLogger(__name__)
+
+TELNYX_API_BASE = "https://api.telnyx.com/v2"
+
+
+def _build_stream_texml(ws_url: str) -> str:
+    """TeXML returned to Telnyx that opens a media stream against our WSS endpoint.
+
+    Telnyx's TeXML is Twilio TwiML-compatible for the `<Connect><Stream>` shape,
+    so the same document works for both inbound answer and outbound answer.
+    """
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<Response>"
+        f'<Connect><Stream url="{ws_url}" /></Connect>'
+        "</Response>"
+    )
+
+
+def _public_https_base() -> str:
+    """Derive the public https:// base from the configured wss:// stream URL."""
+    s = get_settings()
+    base = s.telnyx_websocket_url.rstrip("/")
+    if base.startswith("wss://"):
+        return "https://" + base[len("wss://") :]
+    if base.startswith("ws://"):
+        return "http://" + base[len("ws://") :]
+    return base
+
+
+async def place_outbound_call(to_number: str) -> str:
+    """Dial `to_number` via Telnyx TeXML and stream answered audio to /ws/telnyx.
+
+    Returns the Telnyx call SID (TeXML-compat) from the API response.
+    """
+    s = get_settings()
+    if not s.telnyx_api_key or not s.telnyx_connection_id or not s.telnyx_phone_number:
+        raise RuntimeError("Telnyx credentials not configured")
+    if not s.telnyx_websocket_url:
+        raise RuntimeError("TELNYX_WEBSOCKET_URL not set (need a public wss:// URL for audio)")
+
+    answer_url = _public_https_base() + "/incoming-call-telnyx"
+    endpoint = f"{TELNYX_API_BASE}/texml/calls/{s.telnyx_connection_id}"
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        r = await client.post(
+            endpoint,
+            headers={"Authorization": f"Bearer {s.telnyx_api_key}"},
+            data={"To": to_number, "From": s.telnyx_phone_number, "Url": answer_url},
+        )
+        r.raise_for_status()
+        body = r.json()
+
+    data = body.get("data", body)
+    return data.get("sid") or data.get("call_control_id") or ""

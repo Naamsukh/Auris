@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 
-from .api.routes import bookings, chat, faqs, health, outbound, twilio
+from .api.routes import bookings, chat, faqs, health, outbound, telnyx, twilio
 from .config import get_settings
 from .database import init_db
 
@@ -46,6 +46,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(faqs.router)
     app.include_router(twilio.router)
+    app.include_router(telnyx.router)
     app.include_router(chat.router)
     app.include_router(outbound.router)
     app.include_router(bookings.router)

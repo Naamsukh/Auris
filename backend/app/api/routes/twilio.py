@@ -40,7 +40,7 @@ async def twilio_stream(websocket: WebSocket) -> None:
     """
     await websocket.accept()
     try:
-        await run_voice_pipeline(websocket)
+        await run_voice_pipeline(websocket, provider="twilio")
     except WebSocketDisconnect:
         logger.info("Twilio stream disconnected")
     except Exception:

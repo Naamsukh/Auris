@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     twilio_phone_number: str = ""
     twilio_websocket_url: str = ""
 
+    telnyx_api_key: str = ""
+    telnyx_connection_id: str = ""
+    telnyx_phone_number: str = ""
+    telnyx_websocket_url: str = ""
+
     moss_project_id: str = ""
     moss_project_key: str = ""
     moss_index_name: str = "auris-faqs"

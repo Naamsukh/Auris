@@ -6,11 +6,20 @@ backend, key = require_session()
 
 st.title("Outbound Call")
 st.caption(
-    "Dial a phone number — Twilio will connect the answered call to the same "
-    "Pipecat pipeline used for inbound calls."
+    "Dial a phone number — the selected provider will connect the answered call "
+    "to the same Pipecat pipeline used for inbound calls."
 )
 
+PROVIDERS = ["telnyx", "twilio"]
+
 with st.form("call"):
+    provider = st.radio(
+        "Provider",
+        PROVIDERS,
+        index=0,
+        format_func=str.capitalize,
+        horizontal=True,
+    )
     to_number = st.text_input("Phone number (E.164)", placeholder="+14155550123")
     submitted = st.form_submit_button("Place call")
     if submitted:
@@ -18,8 +27,15 @@ with st.form("call"):
             st.error("Phone number required")
         else:
             with admin_client(backend, key) as client:
-                r = client.post("/admin/outbound", json={"to_number": to_number.strip()})
+                r = client.post(
+                    "/admin/outbound",
+                    json={"to_number": to_number.strip(), "provider": provider},
+                )
                 if r.status_code == 200:
-                    st.success(f"Call placed. SID: `{r.json().get('call_sid')}`")
+                    body = r.json()
+                    st.success(
+                        f"Call placed via {body.get('provider', provider)}. "
+                        f"SID: `{body.get('call_sid')}`"
+                    )
                 else:
                     st.error(f"{r.status_code}: {r.text}")
