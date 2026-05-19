@@ -14,13 +14,15 @@ TELNYX_API_BASE = "https://api.telnyx.com/v2"
 def _build_stream_texml(ws_url: str) -> str:
     """TeXML returned to Telnyx that opens a media stream against our WSS endpoint.
 
-    Telnyx's TeXML is Twilio TwiML-compatible for the `<Connect><Stream>` shape,
-    so the same document works for both inbound answer and outbound answer.
+    Unlike Twilio's `<Connect><Stream>` (bidirectional by default), Telnyx's
+    `<Stream>` is inbound-only unless `bidirectionalMode` is set — without it,
+    the bot's outbound audio is silently dropped. `bidirectionalCodec` is set
+    to PCMA to match the codec Telnyx is negotiating on the PSTN leg.
     """
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
-        f'<Connect><Stream url="{ws_url}" /></Connect>'
+        f'<Connect><Stream url="{ws_url}" bidirectionalMode="rtp" bidirectionalCodec="PCMA" /></Connect>'
         "</Response>"
     )
 
