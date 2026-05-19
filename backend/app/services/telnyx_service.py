@@ -61,5 +61,14 @@ async def place_outbound_call(to_number: str) -> str:
         r.raise_for_status()
         body = r.json()
 
+    logger.info("Telnyx outbound response: {}", body)
     data = body.get("data", body)
-    return data.get("sid") or data.get("call_control_id") or ""
+    # TeXML endpoint mirrors Twilio's REST shape (PascalCase: `Sid`, `CallSid`).
+    # Call Control API uses lowercase (`call_control_id`). Cover both.
+    return (
+        data.get("sid")
+        or data.get("Sid")
+        or data.get("CallSid")
+        or data.get("call_control_id")
+        or ""
+    )
