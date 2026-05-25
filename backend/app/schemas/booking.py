@@ -12,4 +12,5 @@ class BookingOut(BaseModel):
     requested_dt: datetime
     reason: str
     call_sid: str | None
+    caller_context: str | None = None
     created_at: datetime

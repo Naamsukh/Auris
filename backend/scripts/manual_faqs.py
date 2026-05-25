@@ -302,8 +302,9 @@ FAQS: list[tuple[str, str, str]] = [
     (
         "A01",
         "Where's your office and do you have parking?",
-        "We're at [Address]. There's dedicated client parking at the rear "
-        "of the building. Would you like me to text you a map link?",
+        "We're based in central Auckland, and there's dedicated client parking "
+        "at the rear of the building. I can text you a map link with the exact "
+        "address if that's handy?",
     ),
     (
         "A02",

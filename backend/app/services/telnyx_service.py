@@ -53,9 +53,12 @@ async def place_outbound_call(to_number: str, personality: str | None = None) ->
     if not s.telnyx_websocket_url:
         raise RuntimeError("TELNYX_WEBSOCKET_URL not set (need a public wss:// URL for audio)")
 
-    answer_url = _public_https_base() + "/incoming-call-telnyx"
-    if personality:
-        answer_url += f"?personality={personality}"
+    # `direction=outbound` tells the answer webhook this is an outbound leg so it
+    # forwards the right metadata (and picks To, not From, as the user's number).
+    from urllib.parse import urlencode
+
+    query = urlencode({k: v for k, v in {"personality": personality or "", "direction": "outbound"}.items() if v})
+    answer_url = _public_https_base() + "/incoming-call-telnyx?" + query
     endpoint = f"{TELNYX_API_BASE}/texml/calls/{s.telnyx_connection_id}"
 
     async with httpx.AsyncClient(timeout=20.0) as client:

@@ -42,9 +42,16 @@ async def place_outbound_call(to_number: str, personality: str | None = None) ->
     if not s.twilio_websocket_url:
         raise RuntimeError("TWILIO_WEBSOCKET_URL not set (need a public wss:// URL for audio)")
 
-    ws_url = s.twilio_websocket_url.rstrip("/") + "/ws/twilio"
-    if personality:
-        ws_url += f"?personality={personality}"
+    # Outbound has no webhook (inline TwiML), so carry the call metadata the
+    # pipeline needs directly on the WSS URL. The provider Call SID still comes
+    # from the media-stream `start` event; here we add direction and the dialed
+    # number (the "user" for an outbound call).
+    from urllib.parse import urlencode
+
+    query = urlencode(
+        {k: v for k, v in {"personality": personality or "", "direction": "outbound", "peer": to_number}.items() if v}
+    )
+    ws_url = s.twilio_websocket_url.rstrip("/") + "/ws/twilio?" + query
     twiml = _build_stream_twiml(ws_url)
 
     def _create() -> str:

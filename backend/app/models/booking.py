@@ -15,6 +15,10 @@ class Booking(Base):
     requested_dt: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     call_sid: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # Compact snapshot of what the agent learned about the caller during the
+    # call (running summary + recent turns), written at end of call. Lets a
+    # human reviewing the booking see the full conversation context.
+    caller_context: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

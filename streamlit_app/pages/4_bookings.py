@@ -48,6 +48,7 @@ else:
             "requested_dt",
             "reason",
             "call_sid",
+            "caller_context",
             "created_at",
         ),
     )

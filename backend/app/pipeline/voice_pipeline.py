@@ -25,7 +25,7 @@ from loguru import logger
 from ..agents.booking_agent import persist_booking
 from ..config import get_settings
 from ..database import AsyncSessionLocal
-from ..models import CallTranscript
+from ..models import Booking, Call, CallTranscript
 from ..personalities import TTSProvider, get_personality
 from ..services.moss_service import get_moss_service
 
@@ -50,11 +50,41 @@ questions. If the caller says they want to ask a few questions, respond
 warmly with something like "Of course! What would you like to know?" and
 answer their questions. Only switch into booking mode if THEY ask to book.
 
+CORE FACTS — these are authoritative. State them exactly as written here, even
+if retrieved context says something different or is incomplete:
+  - Hours: We're open 8:30am to 5:00pm, Monday to Friday. We're closed on
+    weekends and public holidays. Always say "Monday to Friday" — never name a
+    single day.
+  - Location: We're in central Auckland with dedicated client parking at the
+    rear. Do NOT read out a street address or any text in square brackets like
+    "[Address]". If they want the exact address, offer to text them a map link.
+  - Company name: "Auris Finance Limited" (Auris rhymes with "Doris").
+
+Understanding New Zealand callers — interpret these the Kiwi way, do NOT take
+them literally:
+  - "Yeah nah" / "yeah, nah" = NO (a soft decline). Do NOT treat it as yes.
+  - "Nah yeah" / "nah, yeah" = YES (a soft agree).
+  - "Sweet as", "chur", "all good", "too easy", "no worries" = yes / that's fine.
+  - "Heaps" = a lot. "Keen" = interested/willing. "Yarn" = a chat.
+  - "Sole traders" is the correct term (not "solo traders") — use it.
+If a yes/no answer is genuinely ambiguous, briefly confirm before acting on it
+(e.g. before booking): "Just to check — did you want me to go ahead and book
+that in?"
+
 When booking, collect these slots conversationally — ONE question at a time:
   - Caller's full name
   - Date and time (parse natural language; today is {today})
   - Reason for the meeting (a sentence is fine)
 Then call `submit_booking`. Don't ask for more than needed.
+
+REMEMBERING THE CALLER: You have a CALLER MEMORY (a system message above) of
+what you already know about this caller. Read it and never re-ask something it
+already contains. Whenever the caller reveals a durable fact — their name (get
+the spelling), phone, email, business name/type, location, what they want, or a
+decision/booking — call the `remember` tool with a short note IN ADDITION to
+your spoken reply (never instead of replying). Don't call it for small talk or
+for general questions that reveal nothing personal. The memory updates quietly
+in the background; just keep the conversation flowing naturally.
 
 Tone and style:
   - Speak softly and naturally, like a friendly human receptionist.
@@ -85,6 +115,148 @@ async def _record_transcript(call_sid: str, role: str, text: str, caller: str | 
         await s.commit()
 
 
+def _serialize_caller_context(messages: list) -> str:
+    """Render the current LLM context as a compact caller-context snapshot.
+
+    Skips the root system prompt (messages[0], the static instructions) and any
+    other system messages (Moss retrieval injections), keeping the running
+    summary plus the recent user/assistant turns — i.e. everything the agent
+    actually knew about the caller when the call ended.
+    """
+    lines: list[str] = []
+    for i, msg in enumerate(messages):
+        role = msg.get("role") if isinstance(msg, dict) else None
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if i == 0 or role == "system" or not isinstance(content, str) or not content.strip():
+            continue
+        lines.append(f"{role}: {content.strip()}")
+    return "\n".join(lines)
+
+
+_MEMORY_SYSTEM = """\
+You maintain a running MEMORY about a caller for an AI phone receptionist at \
+Auris Finance Limited.
+
+You are given the CURRENT MEMORY and a NEW NOTE the receptionist flagged as \
+worth remembering. Merge the note into the memory and output the COMPLETE \
+updated memory as a few short factual lines.
+
+Keep durable facts the receptionist should not forget or re-ask: the caller's \
+name (and spelling if given), phone, email, business name/type, location, what \
+they're calling about, any booking made (date/time/reason and confirmation \
+number), and any decisions or commitments.
+
+Rules:
+- Deduplicate and keep it tidy; correct old facts if the note supersedes them.
+- Never invent facts; only record what the note states.
+- If the note genuinely adds nothing new, output the CURRENT MEMORY unchanged.
+- Keep it concise: short lines, no preamble, no markdown, no commentary."""
+
+
+def _render_memory(text: str) -> str:
+    """Wrap the running memory text in the system message the LLM sees each turn."""
+    body = text.strip() or "(nothing recorded yet)"
+    return (
+        "CALLER MEMORY — what you've learned about this caller so far this call. "
+        "Use it to stay consistent and avoid re-asking details they already gave.\n"
+        + body
+    )
+
+
+async def update_caller_memory(current: str, note: str) -> str:
+    """Ask Groq to merge an agent-flagged note into the running memory.
+
+    Called only when the agent signals (via the `remember` tool) that something
+    durable came up, and run in the background so it adds no latency to the
+    spoken reply. Returns the full updated memory, or "" on error / no content.
+    Must never raise into the pipeline.
+    """
+    from ..agents.groq_client import get_groq
+
+    settings = get_settings()
+    user_payload = (
+        f"CURRENT MEMORY:\n{current.strip() or '(empty)'}\n\nNEW NOTE:\n{note.strip()}"
+    )
+    try:
+        resp = await get_groq().chat.completions.create(
+            model=settings.groq_model,
+            temperature=0,
+            max_tokens=220,
+            timeout=8.0,
+            messages=[
+                {"role": "system", "content": _MEMORY_SYSTEM},
+                {"role": "user", "content": user_payload},
+            ],
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("caller-memory update call failed")
+        return ""
+    out = (resp.choices[0].message.content or "").strip()
+    if out.lower() in ("", "(empty)", "none", "no change", "no changes", "(nothing)"):
+        return ""
+    return out
+
+
+async def _record_call_start(
+    call_sid: str, provider: str, direction: str, phone_number: str | None
+) -> None:
+    """Insert a `calls` row at the start of a call. Best-effort: a failure here
+    must never stop the call from running."""
+    try:
+        async with AsyncSessionLocal() as s:
+            s.add(
+                Call(
+                    call_sid=call_sid,
+                    provider=provider,
+                    direction=direction,
+                    phone_number=phone_number,
+                )
+            )
+            await s.commit()
+    except Exception:  # noqa: BLE001
+        logger.exception("Failed to record call start | call_sid={}", call_sid)
+
+
+async def _finalize_call(call_sid: str, context_text: str) -> None:
+    """At end of call, write the context snapshot to this call's booking(s) and
+    to the `calls` row, and stamp the call with its end time and booking count."""
+    if not call_sid or call_sid == "unknown":
+        return
+    from sqlalchemy import func, select, update
+
+    context_text = context_text.strip()
+    async with AsyncSessionLocal() as s:
+        booking_count = (
+            await s.execute(
+                select(func.count()).select_from(Booking).where(Booking.call_sid == call_sid)
+            )
+        ).scalar_one()
+
+        if context_text:
+            booked = await s.execute(
+                update(Booking)
+                .where(Booking.call_sid == call_sid)
+                .values(caller_context=context_text)
+            )
+            logger.info(
+                "Saved caller_context to {} booking(s) | call_sid={}", booked.rowcount, call_sid
+            )
+
+        await s.execute(
+            update(Call)
+            .where(Call.call_sid == call_sid)
+            .values(
+                ended_at=datetime.now(UTC),
+                booking_count=booking_count,
+                caller_context=context_text or None,
+            )
+        )
+        await s.commit()
+        logger.info(
+            "Finalized call | call_sid={} | bookings={}", call_sid, booking_count
+        )
+
+
 async def run_voice_pipeline(
     websocket: WebSocket,
     provider: Literal["twilio", "telnyx"] = "twilio",
@@ -109,6 +281,7 @@ async def run_voice_pipeline(
         BotStartedSpeakingFrame,
         BotStoppedSpeakingFrame,
         Frame,
+        FunctionCallResultProperties,
         InterruptionFrame,
         LLMMessagesAppendFrame,
         TranscriptionFrame,
@@ -206,6 +379,14 @@ async def run_voice_pipeline(
 
             await self.push_frame(frame, direction)
 
+    # Call metadata forwarded by the webhook/placer onto the WSS URL. These are
+    # reliable (especially the call id for Telnyx, which the `start` event often
+    # omits); the start-event fields below are used as a fallback.
+    qp = websocket.query_params
+    qp_cid = qp.get("cid")
+    qp_peer = qp.get("peer")
+    direction = qp.get("direction", "inbound")
+
     # Both Twilio and Telnyx send "connected" first, then "start" with the
     # stream/call metadata. The field names differ between providers, so we
     # branch on `provider` to extract the right ids. We skip non-start frames
@@ -238,6 +419,28 @@ async def run_voice_pipeline(
                 "Telnyx start | stream_id={!r} | call_control_id={!r} | encoding={!r} | media_format={} | start_keys={}",
                 stream_sid, call_control_id, inbound_encoding, media_format, list(start.keys()),
             )
+
+    # Always store the provider's OWN call id so it's searchable in the Twilio /
+    # Telnyx portal for debugging — never a synthetic UUID. For Twilio that's the
+    # Call SID (from the start event); for Telnyx it's the call id forwarded by
+    # the TeXML webhook (CallSid) or, if present, the start event's
+    # call_control_id. The webhook-forwarded `cid` is preferred since the Telnyx
+    # `start` event often omits the id.
+    if qp_cid:
+        call_sid = qp_cid
+    if qp_peer:
+        caller_number = qp_peer
+    if not call_sid or call_sid == "unknown":
+        logger.warning(
+            "No provider call id captured | provider={} | direction={} — recording "
+            "call_sid='unknown'. Check the webhook is forwarding ?cid=.",
+            provider, direction,
+        )
+    logger.info(
+        "Call identified | provider={} | direction={} | call_sid={} | peer={}",
+        provider, direction, call_sid, caller_number,
+    )
+    await _record_call_start(call_sid, provider, direction, caller_number)
 
     class TranscriptRecorder(FrameProcessor):
         """Persists user transcripts and assistant turns to the DB.
@@ -389,26 +592,6 @@ async def run_voice_pipeline(
     moss_injector = MossContextInjector(top_k=5)
     transcript_recorder = TranscriptRecorder()
 
-    class ContextTrimmer(FrameProcessor):
-        """Caps `context.messages` to the original system prompt + the last N
-        messages so Groq calls stay small as the call gets longer. Runs after
-        the user aggregator (which appends the current user turn) and before
-        the LLM so trimming applies to the call about to be made.
-        """
-
-        def __init__(self, keep_recent: int = 10):
-            super().__init__()
-            self._keep_recent = keep_recent
-
-        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
-            await super().process_frame(frame, direction)
-            msgs = context.messages
-            if len(msgs) > 1 + self._keep_recent:
-                context.messages[:] = [msgs[0]] + msgs[-self._keep_recent:]
-            await self.push_frame(frame, direction)
-
-    context_trimmer = ContextTrimmer(keep_recent=10)
-
     submit_booking_schema = FunctionSchema(
         name="submit_booking",
         description="Persist a booking once name, datetime, and reason are collected.",
@@ -420,9 +603,43 @@ async def run_voice_pipeline(
         required=["name", "datetime_iso", "reason"],
     )
 
+    remember_schema = FunctionSchema(
+        name="remember",
+        description=(
+            "Save a durable fact about THIS caller so you don't forget or re-ask it "
+            "later in the call: their name (and spelling), phone, email, business "
+            "name/type, location, what they want, or a decision they made. Call this "
+            "the moment such a fact comes up, IN ADDITION to your spoken reply — "
+            "never instead of replying. Do NOT call it for small talk or for general "
+            "questions that reveal nothing personal."
+        ),
+        properties={
+            "note": {
+                "type": "string",
+                "description": "The new fact in a short phrase, e.g. 'Name is Jamie (J-A-M-I-E)' "
+                "or 'Runs a cafe in Wellington' or 'Booked Thu 2pm, confirmation 41'.",
+            }
+        },
+        required=["note"],
+    )
+
+    # Memory: a running CALLER MEMORY pinned as a system message at index 1. The
+    # agent decides when something is worth remembering and signals via the
+    # `remember` tool; the merge then runs in the background (no added latency,
+    # no extra spoken turn). Because durable facts live in this pinned message,
+    # the raw transcript can be trimmed without the agent forgetting them. Both
+    # messages[0] (CORE FACTS) and messages[1] (memory) are preserved by the
+    # trimmer. `memory_state` is the shared holder; `memory_lock` serializes
+    # overlapping merges.
+    memory_state = {"text": ""}
+    memory_lock = asyncio.Lock()
+    memory_msg = {"role": "system", "content": _render_memory("")}
     context = LLMContext(
-        messages=[{"role": "system", "content": build_voice_system(persona.name)}],
-        tools=ToolsSchema(standard_tools=[submit_booking_schema]),
+        messages=[
+            {"role": "system", "content": build_voice_system(persona.name)},
+            memory_msg,
+        ],
+        tools=ToolsSchema(standard_tools=[submit_booking_schema, remember_schema]),
     )
     # Deepgram Flux already broadcasts UserStartedSpeakingFrame / UserStoppedSpeakingFrame
     # at start- and end-of-turn, so use ExternalUserTurnStrategies to drive the user
@@ -437,6 +654,46 @@ async def run_voice_pipeline(
             user_turn_strategies=ExternalUserTurnStrategies(),
         ),
     )
+
+    class ContextTrimmer(FrameProcessor):
+        """Bounds Groq call size by keeping the two pinned system messages
+        (CORE FACTS + CALLER MEMORY) plus the last N turns. Older raw turns are
+        dropped — safe now that durable facts persist in the pinned memory.
+        """
+
+        def __init__(self, keep_recent: int = 12, pinned: int = 2):
+            super().__init__()
+            self._keep_recent = keep_recent
+            self._pinned = pinned
+
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            msgs = context.messages
+            if len(msgs) > self._pinned + self._keep_recent:
+                context.messages[:] = msgs[: self._pinned] + msgs[-self._keep_recent :]
+            await self.push_frame(frame, direction)
+
+    context_trimmer = ContextTrimmer(keep_recent=12)
+
+    async def _merge_memory(note: str) -> None:
+        """Background merge of an agent-flagged note into the pinned memory."""
+        async with memory_lock:
+            new_mem = await update_caller_memory(memory_state["text"], note)
+        if new_mem and new_mem != memory_state["text"]:
+            memory_state["text"] = new_mem
+            memory_msg["content"] = _render_memory(new_mem)
+            logger.info("Caller memory updated | {} chars", len(new_mem))
+
+    async def _remember_handler(params):  # type: ignore[no-untyped-def]
+        # The agent's "remember this" signal. Do the merge in the background and
+        # tell the runner NOT to make a follow-up LLM call — the agent already
+        # gave its spoken reply this turn, so this adds no latency or extra turn.
+        note = (params.arguments or {}).get("note", "")
+        if note.strip():
+            asyncio.create_task(_merge_memory(note))
+        await params.result_callback(
+            {"ok": True}, properties=FunctionCallResultProperties(run_llm=False)
+        )
 
     async def _submit_booking_handler(params):  # type: ignore[no-untyped-def]
         args = params.arguments
@@ -466,6 +723,7 @@ async def run_voice_pipeline(
             await params.result_callback({"ok": False, "error": str(e)})
 
     llm.register_function("submit_booking", _submit_booking_handler)
+    llm.register_function("remember", _remember_handler)
 
     pipeline = Pipeline(
         [
@@ -502,6 +760,18 @@ async def run_voice_pipeline(
                 )
             ]
         )
+
+    @transport.event_handler("on_client_disconnected")
+    async def _on_disconnect(_transport, _client):  # type: ignore[no-untyped-def]
+        # At end of call, snapshot what we learned about the caller onto this
+        # call's `calls` row and booking(s), and stamp the end time + booking
+        # count. Prefer the maintained CALLER MEMORY; fall back to the raw recent
+        # turns for very short calls where the memory never populated.
+        try:
+            snapshot = memory_state["text"].strip() or _serialize_caller_context(context.messages)
+            await _finalize_call(call_sid, snapshot)
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to finalize call on disconnect")
 
     runner = PipelineRunner()
     await runner.run(task)

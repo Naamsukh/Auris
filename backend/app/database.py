@@ -21,7 +21,31 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 
 async def init_db() -> None:
-    from .models import booking, chat, faq, transcript  # noqa: F401  register mappers
+    from .models import booking, call, chat, faq, transcript  # noqa: F401  register mappers
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_backfill_columns)
+
+
+# Columns added after a table's first deploy. `create_all` only creates missing
+# tables, never alters existing ones, and this project has no migration tool, so
+# we add late columns idempotently here. SQLite/Postgres both accept the plain
+# `ADD COLUMN`; the inspector guard makes re-runs a no-op.
+_LATE_COLUMNS: dict[str, dict[str, str]] = {
+    "bookings": {"caller_context": "TEXT"},
+}
+
+
+def _backfill_columns(conn) -> None:  # type: ignore[no-untyped-def]
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(conn)
+    existing_tables = set(inspector.get_table_names())
+    for table, columns in _LATE_COLUMNS.items():
+        if table not in existing_tables:
+            continue  # create_all just made it with all columns present
+        present = {c["name"] for c in inspector.get_columns(table)}
+        for name, ddl_type in columns.items():
+            if name not in present:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl_type}"))
