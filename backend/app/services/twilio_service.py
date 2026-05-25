@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import lru_cache
+from xml.sax.saxutils import escape
 
 from twilio.rest import Client
 
@@ -18,10 +19,13 @@ def _client() -> Client:
 
 
 def _build_stream_twiml(ws_url: str) -> str:
+    # Escape the URL for the XML attribute — with multiple query params the raw
+    # "&" between them would otherwise make the TwiML malformed.
+    url = escape(ws_url, {'"': "&quot;"})
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
-        f'<Connect><Stream url="{ws_url}" /></Connect>'
+        f'<Connect><Stream url="{url}" /></Connect>'
         "</Response>"
     )
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from xml.sax.saxutils import escape
 
 import httpx
 
@@ -19,10 +20,14 @@ def _build_stream_texml(ws_url: str) -> str:
     the bot's outbound audio is silently dropped. `bidirectionalCodec` is set
     to PCMA to match the codec Telnyx is negotiating on the PSTN leg.
     """
+    # The URL goes inside an XML attribute, so it MUST be escaped: with multiple
+    # query params the raw "&" between them is invalid XML and Telnyx rejects the
+    # document with an application error.
+    url = escape(ws_url, {'"': "&quot;"})
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
-        f'<Connect><Stream url="{ws_url}" bidirectionalMode="rtp" bidirectionalCodec="PCMA" /></Connect>'
+        f'<Connect><Stream url="{url}" bidirectionalMode="rtp" bidirectionalCodec="PCMA" /></Connect>'
         "</Response>"
     )
 
@@ -71,13 +76,26 @@ async def place_outbound_call(to_number: str, personality: str | None = None) ->
         body = r.json()
 
     logger.info("Telnyx outbound response: {}", body)
-    data = body.get("data", body)
-    # TeXML endpoint mirrors Twilio's REST shape (PascalCase: `Sid`, `CallSid`).
-    # Call Control API uses lowercase (`call_control_id`). Cover both.
-    return (
-        data.get("sid")
-        or data.get("Sid")
-        or data.get("CallSid")
-        or data.get("call_control_id")
-        or ""
+    # The TeXML create-call response shape varies by endpoint/version: it may be
+    # flat or nested under `data`, and the id key may be Twilio-style PascalCase
+    # (`Sid`, `CallSid`) or Telnyx snake_case (`call_sid`, `call_control_id`,
+    # `call_session_id`). Scan both levels for the first plausible id rather than
+    # guessing one name.
+    data = body.get("data", body) if isinstance(body, dict) else {}
+    candidates = (
+        "sid", "Sid", "CallSid", "call_sid",
+        "call_control_id", "call_leg_id", "call_session_id",
     )
+    for source in (data, body):
+        if not isinstance(source, dict):
+            continue
+        for key in candidates:
+            value = source.get(key)
+            if value:
+                logger.info("Telnyx outbound SID resolved from key {!r}", key)
+                return str(value)
+    logger.warning(
+        "Telnyx outbound: no call id found in response | keys={}",
+        list(data.keys()) if isinstance(data, dict) else type(data).__name__,
+    )
+    return ""
