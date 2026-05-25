@@ -26,11 +26,11 @@ from ..agents.booking_agent import persist_booking
 from ..config import get_settings
 from ..database import AsyncSessionLocal
 from ..models import CallTranscript
+from ..personalities import TTSProvider, get_personality
 from ..services.moss_service import get_moss_service
 
-
-VOICE_SYSTEM = f"""\
-You are Aria, the AI receptionist at Auris Finance Limited. You are warm,
+_VOICE_SYSTEM_TEMPLATE = """\
+You are {name}, the AI receptionist at Auris Finance Limited. You are warm,
 genuinely helpful, and a little upbeat — callers should feel welcomed and
 at ease the moment they hear you. Smile through your words; sound like
 someone who is happy they called.
@@ -52,7 +52,7 @@ answer their questions. Only switch into booking mode if THEY ask to book.
 
 When booking, collect these slots conversationally — ONE question at a time:
   - Caller's full name
-  - Date and time (parse natural language; today is {{today}})
+  - Date and time (parse natural language; today is {today})
   - Reason for the meeting (a sentence is fine)
 Then call `submit_booking`. Don't ask for more than needed.
 
@@ -68,7 +68,15 @@ If the caller interrupts you mid-sentence, stop and listen. Address their
 new question directly — do NOT restart or repeat your previous sentence.
 If their interruption is unclear, kindly ask them to clarify rather than
 continuing what you were saying.
-""".replace("{today}", datetime.now(UTC).strftime("%A, %B %d, %Y"))
+"""
+
+
+def build_voice_system(name: str) -> str:
+    """Render the receptionist system prompt for a given personality name."""
+    return _VOICE_SYSTEM_TEMPLATE.format(
+        name=name,
+        today=datetime.now(UTC).strftime("%A, %B %d, %Y"),
+    )
 
 
 async def _record_transcript(call_sid: str, role: str, text: str, caller: str | None) -> None:
@@ -80,14 +88,18 @@ async def _record_transcript(call_sid: str, role: str, text: str, caller: str | 
 async def run_voice_pipeline(
     websocket: WebSocket,
     provider: Literal["twilio", "telnyx"] = "twilio",
+    personality_key: str | None = None,
 ) -> None:
     """Build and run the Pipecat pipeline for a single call.
 
     `provider` selects how the WS handshake is parsed and which Pipecat
-    serializer is used. The rest of the pipeline (STT, LLM, TTS, Moss,
-    transcript persistence) is identical across providers.
+    serializer is used. `personality_key` selects the voice/name (resolved via
+    `get_personality`, falling back to the default for unknown/missing keys).
+    The rest of the pipeline (STT, LLM, Moss, transcript persistence) is
+    identical across providers.
     """
     settings = get_settings()
+    persona = get_personality(personality_key)
 
     from pipecat.adapters.schemas.function_schema import FunctionSchema
     from pipecat.adapters.schemas.tools_schema import ToolsSchema
@@ -114,14 +126,15 @@ async def run_voice_pipeline(
     from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
     from pipecat.serializers.telnyx import TelnyxFrameSerializer
     from pipecat.serializers.twilio import TwilioFrameSerializer
+    from pipecat.services.cartesia.tts import CartesiaTTSService
     from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
     from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
     from pipecat.services.groq.llm import GroqLLMService
-    from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
     from pipecat.transports.websocket.fastapi import (
         FastAPIWebsocketParams,
         FastAPIWebsocketTransport,
     )
+    from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
     moss_service = get_moss_service()
 
@@ -309,20 +322,36 @@ async def run_voice_pipeline(
             min_confidence=0.6,
         ),
     )
-    tts = ElevenLabsTTSService(
-        api_key=settings.elevenlabs_api_key,
-        settings=ElevenLabsTTSService.Settings(
-            # Flash v2.5: ~75ms time-to-first-byte vs ~300ms on Multilingual v2.
-            # Quality is good enough for a receptionist voice and the latency
-            # win is felt on every single bot turn.
-            model="eleven_flash_v2_5",
-            voice=settings.elevenlabs_voice_id,
-            stability=0.4,
-            similarity_boost=0.75,
-            style=0.55,
-            use_speaker_boost=True,
-        ),
+    logger.info(
+        "TTS | personality={} | provider={} | voice={}",
+        persona.key,
+        persona.provider.value,
+        persona.voice_id,
     )
+    if persona.provider == TTSProvider.CARTESIA:
+        tts = CartesiaTTSService(
+            api_key=settings.cartesia_api_key,
+            settings=CartesiaTTSService.Settings(
+                model=persona.model or "sonic-3",
+                voice=persona.voice_id,
+            ),
+        )
+    else:
+        tts = ElevenLabsTTSService(
+            api_key=settings.elevenlabs_api_key,
+            settings=ElevenLabsTTSService.Settings(
+                # Flash v2.5: ~75ms time-to-first-byte vs ~300ms on Multilingual v2.
+                # Quality is good enough for a receptionist voice and the latency
+                # win is felt on every single bot turn.
+                model=persona.model or "eleven_flash_v2_5",
+                voice=persona.voice_id,
+                # High stability keeps the voice from fluctuating between turns.
+                stability=persona.stability,
+                similarity_boost=persona.similarity_boost,
+                style=persona.style,
+                use_speaker_boost=persona.use_speaker_boost,
+            ),
+        )
     # Retry behavior on Groq calls:
     #   - The underlying OpenAI SDK retries up to 2x (default `max_retries=2`)
     #     on connection errors, 408/409/429, and 5xx — with exponential backoff.
@@ -392,7 +421,7 @@ async def run_voice_pipeline(
     )
 
     context = LLMContext(
-        messages=[{"role": "system", "content": VOICE_SYSTEM}],
+        messages=[{"role": "system", "content": build_voice_system(persona.name)}],
         tools=ToolsSchema(standard_tools=[submit_booking_schema]),
     )
     # Deepgram Flux already broadcasts UserStartedSpeakingFrame / UserStoppedSpeakingFrame
@@ -468,8 +497,8 @@ async def run_voice_pipeline(
             [
                 TTSSpeakFrame(
                     "Hi there, thanks so much for calling Auris Finance Limited! "
-                    "This is Aria — I'd be happy to answer any questions about us, "
-                    "or help you book a meeting. How can I help you today?"
+                    f"This is {persona.name} — I'd be happy to answer any questions "
+                    "about us, or help you book a meeting. How can I help you today?"
                 )
             ]
         )

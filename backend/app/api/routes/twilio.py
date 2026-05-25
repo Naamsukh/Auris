@@ -39,8 +39,9 @@ async def twilio_stream(websocket: WebSocket) -> None:
     pipeline for the duration of the call.
     """
     await websocket.accept()
+    personality = websocket.query_params.get("personality")
     try:
-        await run_voice_pipeline(websocket, provider="twilio")
+        await run_voice_pipeline(websocket, provider="twilio", personality_key=personality)
     except WebSocketDisconnect:
         logger.info("Twilio stream disconnected")
     except Exception:

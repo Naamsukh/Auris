@@ -11,6 +11,15 @@ st.caption(
 )
 
 PROVIDERS = ["telnyx", "twilio"]
+# Grace (Cartesia) first so it is the default; Jeena/Kylee use ElevenLabs.
+PERSONALITIES = ["grace", "jeena", "kylee"]
+# Keys whose voice is served by Cartesia — labelled "(c)" in the dropdown.
+CARTESIA_PERSONALITIES = {"grace"}
+
+
+def _personality_label(key: str) -> str:
+    return key.capitalize() + (" (c)" if key in CARTESIA_PERSONALITIES else "")
+
 
 with st.form("call"):
     provider = st.radio(
@@ -19,6 +28,12 @@ with st.form("call"):
         index=0,
         format_func=str.capitalize,
         horizontal=True,
+    )
+    personality = st.selectbox(
+        "Personality",
+        PERSONALITIES,
+        index=0,
+        format_func=_personality_label,
     )
     to_number = st.text_input("Phone number (E.164)", placeholder="+14155550123")
     submitted = st.form_submit_button("Place call")
@@ -29,12 +44,17 @@ with st.form("call"):
             with admin_client(backend, key) as client:
                 r = client.post(
                     "/admin/outbound",
-                    json={"to_number": to_number.strip(), "provider": provider},
+                    json={
+                        "to_number": to_number.strip(),
+                        "provider": provider,
+                        "personality": personality,
+                    },
                 )
                 if r.status_code == 200:
                     body = r.json()
                     st.success(
-                        f"Call placed via {body.get('provider', provider)}. "
+                        f"Call placed via {body.get('provider', provider)} "
+                        f"as {body.get('personality', personality).capitalize()}. "
                         f"SID: `{body.get('call_sid')}`"
                     )
                 else:

@@ -25,7 +25,7 @@ async def verify_admin_key() -> dict:
 async def outbound(payload: OutboundCallRequest) -> dict:
     placer = place_telnyx_call if payload.provider == "telnyx" else place_twilio_call
     try:
-        call_sid = await placer(payload.to_number)
+        call_sid = await placer(payload.to_number, payload.personality)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from e
-    return {"call_sid": call_sid, "provider": payload.provider}
+    return {"call_sid": call_sid, "provider": payload.provider, "personality": payload.personality}

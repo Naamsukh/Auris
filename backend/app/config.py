@@ -20,7 +20,8 @@ class Settings(BaseSettings):
     deepgram_api_key: str = ""
 
     elevenlabs_api_key: str = ""
-    elevenlabs_voice_id: str = ""
+
+    cartesia_api_key: str = ""
 
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""

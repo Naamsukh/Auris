@@ -26,11 +26,13 @@ def _build_stream_twiml(ws_url: str) -> str:
     )
 
 
-async def place_outbound_call(to_number: str) -> str:
+async def place_outbound_call(to_number: str, personality: str | None = None) -> str:
     """Dial `to_number` with inline TwiML that streams audio straight to /ws/twilio.
 
     No public TwiML webhook is needed — Twilio uses the inline `twiml=` we pass
     here. The only public URL required is the WSS endpoint for the media stream.
+    `personality` is passed through as a `?personality=` query param on the
+    stream URL so the pipeline picks the right voice.
 
     Returns the Twilio Call SID.
     """
@@ -41,6 +43,8 @@ async def place_outbound_call(to_number: str) -> str:
         raise RuntimeError("TWILIO_WEBSOCKET_URL not set (need a public wss:// URL for audio)")
 
     ws_url = s.twilio_websocket_url.rstrip("/") + "/ws/twilio"
+    if personality:
+        ws_url += f"?personality={personality}"
     twiml = _build_stream_twiml(ws_url)
 
     def _create() -> str:

@@ -38,8 +38,12 @@ def _public_https_base() -> str:
     return base
 
 
-async def place_outbound_call(to_number: str) -> str:
+async def place_outbound_call(to_number: str, personality: str | None = None) -> str:
     """Dial `to_number` via Telnyx TeXML and stream answered audio to /ws/telnyx.
+
+    `personality` is appended to the answer URL as a `?personality=` query param;
+    the `/incoming-call-telnyx` webhook forwards it onto the stream URL so the
+    pipeline picks the right voice.
 
     Returns the Telnyx call SID (TeXML-compat) from the API response.
     """
@@ -50,6 +54,8 @@ async def place_outbound_call(to_number: str) -> str:
         raise RuntimeError("TELNYX_WEBSOCKET_URL not set (need a public wss:// URL for audio)")
 
     answer_url = _public_https_base() + "/incoming-call-telnyx"
+    if personality:
+        answer_url += f"?personality={personality}"
     endpoint = f"{TELNYX_API_BASE}/texml/calls/{s.telnyx_connection_id}"
 
     async with httpx.AsyncClient(timeout=20.0) as client:

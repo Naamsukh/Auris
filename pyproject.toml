@@ -17,7 +17,7 @@ dependencies = [
     "websockets>=13",
     "groq>=0.11",
     "twilio>=9.3",
-    "pipecat-ai[deepgram,elevenlabs,groq,silero,websocket]==1.1.0",
+    "pipecat-ai[cartesia,deepgram,elevenlabs,groq,silero,websocket]==1.1.0",
     "moss>=1.0.0",
     "streamlit>=1.40",
 ]
