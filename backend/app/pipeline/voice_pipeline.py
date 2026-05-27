@@ -111,8 +111,8 @@ async def run_voice_pipeline(
             caller_number = start.get("from") or start.get("From")
             stream_sid = data.get("stream_id") or start.get("stream_id", "")
             media_format = start.get("media_format", {}) or {}
-            inbound_encoding = media_format.get("encoding", "PCMU")  # match TeXML bidirectionalCodec="PCMU"
-            outbound_encoding = inbound_encoding
+            outbound_encoding = media_format.get("encoding", "PCMU")  # decode what Telnyx sends us
+            inbound_encoding = "PCMU"  # always send PCMU to Telnyx (matches pipecat official example)
             logger.info(
                 "Telnyx start | stream_id={!r} | call_control_id={!r} | encoding={!r}",
                 stream_sid, call_control_id, inbound_encoding,
@@ -354,7 +354,13 @@ async def run_voice_pipeline(
         ]
     )
 
-    task = PipelineTask(pipeline, params=PipelineParams())
+    task = PipelineTask(
+        pipeline,
+        params=PipelineParams(
+            audio_in_sample_rate=8000,
+            audio_out_sample_rate=8000,
+        ),
+    )
     idle_handler.set_task(task)
 
     # -------------------------------------------------------------------------

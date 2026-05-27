@@ -17,9 +17,9 @@ def _build_stream_texml(ws_url: str) -> str:
 
     Unlike Twilio's `<Connect><Stream>` (bidirectional by default), Telnyx's
     `<Stream>` is inbound-only unless `bidirectionalMode` is set — without it,
-    the bot's outbound audio is silently dropped. `bidirectionalCodec` is set
-    to PCMU (μ-law) to match Twilio and avoid the internal PCMA→PCMU transcode
-    that Telnyx would otherwise apply before delivering audio to the PSTN caller.
+    the bot's outbound audio is silently dropped. No `bidirectionalCodec` is
+    specified so Telnyx negotiates the best codec for the PSTN leg; the actual
+    encoding is read from the `media_format.encoding` field in the start event.
     """
     # The URL goes inside an XML attribute, so it MUST be escaped: with multiple
     # query params the raw "&" between them is invalid XML and Telnyx rejects the
@@ -28,7 +28,7 @@ def _build_stream_texml(ws_url: str) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
-        f'<Connect><Stream url="{url}" bidirectionalMode="rtp" bidirectionalCodec="PCMU" /></Connect>'
+        f'<Connect><Stream url="{url}" bidirectionalMode="rtp" /></Connect>'
         "</Response>"
     )
 
