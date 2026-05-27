@@ -111,7 +111,7 @@ async def run_voice_pipeline(
             caller_number = start.get("from") or start.get("From")
             stream_sid = data.get("stream_id") or start.get("stream_id", "")
             media_format = start.get("media_format", {}) or {}
-            inbound_encoding = media_format.get("encoding", "PCMU")
+            inbound_encoding = media_format.get("encoding", "PCMA")  # match TeXML bidirectionalCodec="PCMA"
             outbound_encoding = inbound_encoding
             logger.info(
                 "Telnyx start | stream_id={!r} | call_control_id={!r} | encoding={!r}",
@@ -161,6 +161,9 @@ async def run_voice_pipeline(
             audio_in_enabled=True,
             audio_out_enabled=True,
             add_wav_header=False,
+            # Telnyx RTP mode requires strict 20ms packet boundaries; the default of
+            # 4 × 10ms = 40ms causes audio artifacts on Telnyx (Twilio is lenient).
+            audio_out_10ms_chunks=2 if provider == "telnyx" else 4,
             vad_analyzer=SileroVADAnalyzer(
                 params=VADParams(confidence=0.9, start_secs=0.2, stop_secs=0.2, min_volume=0.7),
             ),
