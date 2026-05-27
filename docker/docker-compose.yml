@@ -29,9 +29,9 @@ services:
   ngrok:
     container_name: auris-ngrok
     image: ngrok/ngrok:latest
-    command: start --all --config /root/.config/ngrok/ngrok.yml --log stdout
-    volumes:
-      - ~/.config/ngrok/ngrok.yml:/root/.config/ngrok/ngrok.yml:ro
+    command: http backend:8000 --log stdout
+    environment:
+      - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
     ports:
       - "4040:4040"
     depends_on:
