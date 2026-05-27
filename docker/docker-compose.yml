@@ -26,6 +26,19 @@ services:
       retries: 5
       start_period: 15s
 
+  ngrok:
+    container_name: auris-ngrok
+    image: ngrok/ngrok:latest
+    command: start --all --config /root/.config/ngrok/ngrok.yml --log stdout
+    volumes:
+      - ~/.config/ngrok/ngrok.yml:/root/.config/ngrok/ngrok.yml:ro
+    ports:
+      - "4040:4040"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
   streamlit:
     container_name: auris-streamlit
     build:
