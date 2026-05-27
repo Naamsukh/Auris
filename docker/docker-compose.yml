@@ -30,8 +30,8 @@ services:
     container_name: auris-ngrok
     image: ngrok/ngrok:latest
     command: http backend:8000 --log stdout
-    environment:
-      - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
+    env_file:
+      - ../.env
     ports:
       - "4040:4040"
     depends_on:
