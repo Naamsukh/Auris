@@ -111,7 +111,7 @@ async def run_voice_pipeline(
             caller_number = start.get("from") or start.get("From")
             stream_sid = data.get("stream_id") or start.get("stream_id", "")
             media_format = start.get("media_format", {}) or {}
-            inbound_encoding = media_format.get("encoding", "PCMA")  # match TeXML bidirectionalCodec="PCMA"
+            inbound_encoding = media_format.get("encoding", "PCMU")  # match TeXML bidirectionalCodec="PCMU"
             outbound_encoding = inbound_encoding
             logger.info(
                 "Telnyx start | stream_id={!r} | call_control_id={!r} | encoding={!r}",
