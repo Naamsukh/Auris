@@ -56,7 +56,7 @@ PERSONALITIES: dict[str, Personality] = {
     ),
 }
 
-DEFAULT_PERSONALITY = "grace"
+DEFAULT_PERSONALITY = "jeena"
 
 
 def get_personality(key: str | None) -> Personality:
