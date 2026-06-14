@@ -21,6 +21,30 @@ from typing import Literal
 
 from fastapi import WebSocket
 from loguru import logger
+from pipecat.adapters.schemas.function_schema import FunctionSchema
+from pipecat.adapters.schemas.tools_schema import ToolsSchema
+from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams
+from pipecat.frames.frames import FunctionCallResultProperties, TTSSpeakFrame
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.runner import PipelineRunner
+from pipecat.pipeline.task import PipelineParams, PipelineTask
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
+from pipecat.serializers.telnyx import TelnyxFrameSerializer
+from pipecat.serializers.twilio import TwilioFrameSerializer
+from pipecat.services.cartesia.tts import CartesiaTTSService
+from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+from pipecat.services.groq.llm import GroqLLMService
+from pipecat.transports.websocket.fastapi import (
+    FastAPIWebsocketParams,
+    FastAPIWebsocketTransport,
+)
+from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
 from ..agents.booking_agent import persist_booking
 from ..config import get_settings
@@ -50,31 +74,6 @@ async def run_voice_pipeline(
     """
     settings = get_settings()
     persona = get_personality(personality_key)
-
-    from pipecat.adapters.schemas.function_schema import FunctionSchema
-    from pipecat.adapters.schemas.tools_schema import ToolsSchema
-    from pipecat.audio.vad.silero import SileroVADAnalyzer
-    from pipecat.audio.vad.vad_analyzer import VADParams
-    from pipecat.frames.frames import FunctionCallResultProperties, TTSSpeakFrame
-    from pipecat.pipeline.pipeline import Pipeline
-    from pipecat.pipeline.runner import PipelineRunner
-    from pipecat.pipeline.task import PipelineParams, PipelineTask
-    from pipecat.processors.aggregators.llm_context import LLMContext
-    from pipecat.processors.aggregators.llm_response_universal import (
-        LLMContextAggregatorPair,
-        LLMUserAggregatorParams,
-    )
-    from pipecat.serializers.telnyx import TelnyxFrameSerializer
-    from pipecat.serializers.twilio import TwilioFrameSerializer
-    from pipecat.services.cartesia.tts import CartesiaTTSService
-    from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
-    from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
-    from pipecat.services.groq.llm import GroqLLMService
-    from pipecat.transports.websocket.fastapi import (
-        FastAPIWebsocketParams,
-        FastAPIWebsocketTransport,
-    )
-    from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
     # -------------------------------------------------------------------------
     # WebSocket handshake — wait for provider "start" event to get call ids
@@ -210,9 +209,18 @@ async def run_voice_pipeline(
 
     # Retry behavior: underlying OpenAI SDK retries up to 2x on connection
     # errors / 429 / 5xx. retry_on_timeout adds one more path for stalled streams.
+    #
+    # reasoning_effort is only valid for gpt-oss / reasoning models on Groq;
+    # llama-* reject it, so only pass it through `extra` when the model supports it.
+    llm_extra: dict = {}
+    if "gpt-oss" in settings.groq_model:
+        llm_extra["reasoning_effort"] = settings.groq_reasoning_effort
     llm = GroqLLMService(
         api_key=settings.groq_api_key,
-        model=settings.groq_model,
+        settings=GroqLLMService.Settings(
+            model=settings.groq_model,
+            extra=llm_extra,
+        ),
         retry_on_timeout=True,
         retry_timeout_secs=8.0,
     )
