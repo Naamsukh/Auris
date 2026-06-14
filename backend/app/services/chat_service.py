@@ -187,6 +187,11 @@ async def post_user_message(
     db: AsyncSession, session_id: int, user_text: str
 ) -> TurnResult:
     s = get_settings()
+    # reasoning_effort only applies to gpt-oss / reasoning models; "low" keeps
+    # latency and reasoning-token cost down while preserving reliable tool calls.
+    reasoning_kwargs = (
+        {"reasoning_effort": s.groq_reasoning_effort} if "gpt-oss" in s.groq_model else {}
+    )
     session = await get_session(db, session_id)
     if session.closed_at is not None:
         raise SessionClosedError(f"session {session_id} is closed")
@@ -237,6 +242,7 @@ async def post_user_message(
         tools=[SUBMIT_TOOL],  # type: ignore[arg-type]
         tool_choice="auto",
         temperature=0.3,
+        **reasoning_kwargs,
     )
     msg = resp.choices[0].message
 
@@ -301,6 +307,7 @@ async def post_user_message(
             model=s.groq_model,
             messages=follow_msgs,  # type: ignore[arg-type]
             temperature=0.3,
+            **reasoning_kwargs,
         )
         reply_text = follow.choices[0].message.content or result.get(
             "confirmation", "Done."

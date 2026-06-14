@@ -15,7 +15,14 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./data/auris.db"
 
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    # gpt-oss-120b is MoE (~5B active params): faster tokens/sec than
+    # llama-3.3-70b on Groq AND far more reliable at native tool calls, which
+    # llama-3.3-70b frequently botches ("Failed to call a function").
+    groq_model: str = "openai/gpt-oss-120b"
+    # reasoning_effort for gpt-oss models. "low" keeps reasoning tokens tiny
+    # (~10-40) so every turn stays low-latency for voice while still emitting
+    # well-formed tool calls. Ignored for non-reasoning models (e.g. llama).
+    groq_reasoning_effort: Literal["low", "medium", "high"] = "low"
 
     deepgram_api_key: str = ""
 
