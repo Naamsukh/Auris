@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import lru_cache
+from urllib.parse import urlencode
 from xml.sax.saxutils import escape
 
 from twilio.rest import Client
@@ -50,8 +51,6 @@ async def place_outbound_call(to_number: str, personality: str | None = None) ->
     # pipeline needs directly on the WSS URL. The provider Call SID still comes
     # from the media-stream `start` event; here we add direction and the dialed
     # number (the "user" for an outbound call).
-    from urllib.parse import urlencode
-
     query = urlencode(
         {k: v for k, v in {"personality": personality or "", "direction": "outbound", "peer": to_number}.items() if v}
     )

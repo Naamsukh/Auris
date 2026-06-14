@@ -25,7 +25,7 @@ from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import FunctionCallResultProperties, TTSSpeakFrame
+from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
@@ -299,9 +299,11 @@ async def run_voice_pipeline(
         note = (params.arguments or {}).get("note", "")
         if note.strip():
             asyncio.create_task(_merge_memory(note))
-        await params.result_callback(
-            {"ok": True}, properties=FunctionCallResultProperties(run_llm=False)
-        )
+        # Re-run the LLM so it produces a spoken reply: the model often emits
+        # ONLY the remember tool call with no accompanying text, which would
+        # otherwise leave the TTS with nothing to say. The merge above runs in
+        # the background, so this adds no memory-merge latency.
+        await params.result_callback({"ok": True})
 
     async def _submit_booking_handler(params):  # type: ignore[no-untyped-def]
         args = params.arguments
