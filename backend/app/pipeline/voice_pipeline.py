@@ -40,6 +40,7 @@ from pipecat.services.cartesia.tts import CartesiaTTSService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.services.groq.llm import GroqLLMService
+from pipecat.services.llm_service import FunctionCallResultProperties
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -318,15 +319,18 @@ async def run_voice_pipeline(
                 caller_phone=caller_number,
                 call_sid=call_sid,
             )
+            # Speak the confirmation deterministically and suppress the LLM
+            # re-run. Re-running the model here to verbalize the result is what
+            # let gpt-oss degenerate into garbled token bursts (ellipsis/dots
+            # streamed straight to TTS); a fixed string can't glitch.
+            speak = (
+                f"Booked. Confirmation number {booking_id}. "
+                "Anything else I can help you with?"
+            )
+            await params.llm.push_frame(TTSSpeakFrame(speak))
             await params.result_callback(
-                {
-                    "ok": True,
-                    "booking_id": booking_id,
-                    "speak": (
-                        f"Booked. Confirmation number {booking_id}. "
-                        "Anything else I can help you with?"
-                    ),
-                }
+                {"ok": True, "booking_id": booking_id},
+                properties=FunctionCallResultProperties(run_llm=False),
             )
         except Exception as e:  # noqa: BLE001
             logger.exception("submit_booking failed")
