@@ -213,6 +213,17 @@ class UserIdleHandler(FrameProcessor):
     def set_task(self, task: PipelineTask) -> None:
         self._task = task
 
+    def request_end(self) -> None:
+        """Mark the call for termination after the current bot turn finishes.
+
+        Called by the `end_call` tool when the caller asks to hang up. The
+        EndFrame is pushed on the next BotStoppedSpeakingFrame so the sign-off
+        TTS is heard in full. Cancels any pending idle re-prompt.
+        """
+        logger.info("End call requested — will hang up after bot finishes speaking")
+        self._ending = True
+        self._cancel_idle_timer()
+
     def _cancel_idle_timer(self) -> None:
         if self._idle_task and not self._idle_task.done():
             self._idle_task.cancel()

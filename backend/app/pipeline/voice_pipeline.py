@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -66,6 +67,25 @@ async def run_voice_pipeline(
     websocket: WebSocket,
     provider: Literal["twilio", "telnyx"] = "twilio",
     personality_key: str | None = None,
+) -> None:
+    """Tag the whole call with a short unique id, then build and run it.
+
+    A short `call_id` is generated and bound via `logger.contextualize`, which
+    sets a contextvar that propagates to every child task and FrameProcessor in
+    the pipeline. As a result every log line for this call — across all modules,
+    with no per-log changes — carries `call:<id>`, so a single grep surfaces the
+    entire call. The bind is a one-time contextvar set; it adds no per-frame or
+    audio-path overhead.
+    """
+    call_id = uuid.uuid4().hex[:8]
+    with logger.contextualize(call_id=call_id):
+        await _run_voice_pipeline(websocket, provider, personality_key)
+
+
+async def _run_voice_pipeline(
+    websocket: WebSocket,
+    provider: Literal["twilio", "telnyx"],
+    personality_key: str | None,
 ) -> None:
     """Build and run the Pipecat pipeline for a single call.
 
@@ -239,6 +259,18 @@ async def run_voice_pipeline(
         },
         required=["name", "datetime_iso", "reason"],
     )
+    end_call_schema = FunctionSchema(
+        name="end_call",
+        description=(
+            "Hang up the call. Call this when the caller clearly wants to end the "
+            "conversation — they say goodbye, 'bye', 'that's all', 'cut the call', "
+            "'you can hang up', 'no thanks, that's everything', or otherwise signal "
+            "they're done. A short spoken sign-off is played automatically, so do "
+            "NOT also produce your own goodbye text — just call this tool."
+        ),
+        properties={},
+        required=[],
+    )
     remember_schema = FunctionSchema(
         name="remember",
         description=(
@@ -271,7 +303,9 @@ async def run_voice_pipeline(
             {"role": "system", "content": build_voice_system(persona.name)},
             memory_msg,
         ],
-        tools=ToolsSchema(standard_tools=[submit_booking_schema, remember_schema]),
+        tools=ToolsSchema(
+            standard_tools=[submit_booking_schema, remember_schema, end_call_schema]
+        ),
     )
 
     # Deepgram Flux broadcasts UserStartedSpeakingFrame / UserStoppedSpeakingFrame
@@ -346,6 +380,21 @@ async def run_voice_pipeline(
     context_trimmer = ContextTrimmer(context, keep_recent=12)
     transcript_recorder = TranscriptRecorder(call_sid, caller_number)
     idle_handler = UserIdleHandler(idle_timeout=5.0, max_idle_count=3)
+
+    async def _end_call_handler(params):  # type: ignore[no-untyped-def]
+        # Speak a short sign-off, then flag the call for termination. The idle
+        # handler pushes EndFrame on the next BotStoppedSpeakingFrame, so the
+        # goodbye is heard in full. run_llm=False keeps the model from emitting
+        # a competing goodbye (same rationale as submit_booking).
+        await params.llm.push_frame(
+            TTSSpeakFrame("Thanks for calling Auris Finance Limited. Take care — goodbye!")
+        )
+        idle_handler.request_end()
+        await params.result_callback(
+            {"ok": True}, properties=FunctionCallResultProperties(run_llm=False)
+        )
+
+    llm.register_function("end_call", _end_call_handler)
 
     pipeline = Pipeline(
         [

@@ -11,8 +11,23 @@ from .database import init_db
 
 # Route loguru writes through a background thread so log I/O can't stall the
 # voice pipeline's audio/LLM hot path. Default sink writes stderr synchronously.
+#
+# Every record carries a `call_id` (defaulted to "-" so non-call logs don't
+# break the format). The voice pipeline binds a per-call id via
+# logger.contextualize, so grepping e.g. `call:ab12cd34` surfaces a whole call.
 logger.remove()
-logger.add(sys.stderr, enqueue=True)
+logger.configure(extra={"call_id": "-"})
+logger.add(
+    sys.stderr,
+    enqueue=True,
+    format=(
+        "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | "
+        "<level>{level: <8}</level> | "
+        "<magenta>call:{extra[call_id]}</magenta> | "
+        "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
+        "<level>{message}</level>"
+    ),
+)
 
 
 @asynccontextmanager
