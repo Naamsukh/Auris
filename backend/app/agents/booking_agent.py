@@ -11,14 +11,23 @@ SUBMIT_TOOL = {
     "type": "function",
     "function": {
         "name": "submit_booking",
-        "description": "Persist the booking once name, datetime, and reason are all collected.",
+        "description": (
+            "Persist the booking. ONLY call this after the user has explicitly "
+            "given their real full name AND a specific date and time. NEVER "
+            "invent, guess, or use placeholder values for any field — if a slot "
+            "is missing, ask the user for it instead of calling this tool."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "Caller's full name."},
+                "name": {
+                    "type": "string",
+                    "description": "Caller's full name, exactly as they gave it. Never a placeholder.",
+                },
                 "datetime_iso": {
                     "type": "string",
-                    "description": "Requested meeting time in ISO 8601 (UTC if no tz given).",
+                    "description": "Requested meeting time in ISO 8601 (UTC if no tz given), "
+                    "from the date/time the user actually stated.",
                 },
                 "reason": {"type": "string", "description": "Reason for the meeting."},
             },

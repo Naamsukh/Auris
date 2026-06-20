@@ -251,11 +251,25 @@ async def _run_voice_pipeline(
     # -------------------------------------------------------------------------
     submit_booking_schema = FunctionSchema(
         name="submit_booking",
-        description="Persist a booking once name, datetime, and reason are collected.",
+        description=(
+            "Persist a booking. ONLY call this after the caller has explicitly "
+            "given their real full name AND a specific date and time. NEVER "
+            "invent, guess, or use placeholder values for any field — if a slot "
+            "is missing, ask the caller for it instead of calling this tool."
+        ),
         properties={
-            "name": {"type": "string"},
-            "datetime_iso": {"type": "string"},
-            "reason": {"type": "string"},
+            "name": {
+                "type": "string",
+                "description": "The caller's full name, exactly as they gave it. Never a placeholder.",
+            },
+            "datetime_iso": {
+                "type": "string",
+                "description": "Meeting time in ISO 8601, from the date/time the caller actually stated.",
+            },
+            "reason": {
+                "type": "string",
+                "description": "What the meeting is about, taken from the conversation.",
+            },
         },
         required=["name", "datetime_iso", "reason"],
     )
