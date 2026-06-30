@@ -25,11 +25,13 @@ class Personality:
     name: str
     provider: TTSProvider
     voice_id: str
-    # ElevenLabs-only tuning (ignored for Cartesia). stability is high to keep
-    # the voice from fluctuating between turns.
-    stability: float = 0.75
+    # ElevenLabs-only tuning (ignored for Cartesia). These mirror ElevenLabs'
+    # own canonical defaults — style=0.0 avoids per-generation prosody jitter
+    # (and has little effect on Flash anyway), stability=0.5 is what the model
+    # is tuned for. Don't push stability higher; on Flash it adds artifacts.
+    stability: float = 0.5
     similarity_boost: float = 0.75
-    style: float = 0.55
+    style: float = 0.0
     use_speaker_boost: bool = True
     # None -> provider default model (eleven_flash_v2_5 / sonic-3).
     model: str | None = None
@@ -41,10 +43,6 @@ PERSONALITIES: dict[str, Personality] = {
         name="Jeena",
         provider=TTSProvider.ELEVENLABS,
         voice_id="56bWURjYFHyYyVf490Dp",
-        # style exaggeration trades stability per-generation, which made Jeena
-        # fluctuate between turns; raise stability and drop style to keep her steady.
-        stability=0.85,
-        style=0.0,
     ),
     "kylee": Personality(
         key="kylee",
