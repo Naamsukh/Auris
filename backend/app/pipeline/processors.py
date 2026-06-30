@@ -23,6 +23,11 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from .call_persistence import record_transcript
 
+# Header prefix that marks a Moss-injected "retrieved context" system message.
+# Used both to render the block and to identify/prune older blocks so they don't
+# accumulate in the LLM context.
+RETRIEVED_PREFIX = "Retrieved context:"
+
 
 class MossContextInjector(FrameProcessor):
     """Queries Moss on each user transcription and prepends retrieved snippets
@@ -43,11 +48,35 @@ class MossContextInjector(FrameProcessor):
         "meeting about",
     )
 
-    def __init__(self, moss_service, context: LLMContext, top_k: int = 5) -> None:
+    def __init__(
+        self, moss_service, context: LLMContext, top_k: int = 5, keep_last: int = 2
+    ) -> None:
         super().__init__()
         self._moss_service = moss_service
         self._context = context
         self._top_k = top_k
+        self._keep_last = keep_last
+
+    def _prune_old_retrieved(self) -> None:
+        """Drop stale retrieved-context system blocks, leaving room for the new
+        one so at most `keep_last` survive.
+
+        Without this, a fresh block is appended every user turn and never
+        removed — they crowd out real dialogue in the trim window and confuse
+        the model with unrelated context. Matches by the `RETRIEVED_PREFIX`
+        header, which never collides with the pinned prompt / CALLER MEMORY
+        system messages.
+        """
+        existing = [
+            i
+            for i, m in enumerate(self._context.messages)
+            if m.get("role") == "system"
+            and isinstance(m.get("content"), str)
+            and m["content"].startswith(RETRIEVED_PREFIX)
+        ]
+        # Keep at most (keep_last - 1) so the about-to-be-appended block makes keep_last.
+        for i in reversed(existing[: -(self._keep_last - 1) or None]):
+            del self._context.messages[i]
 
     def _last_turn_was_booking_slot(self) -> bool:
         for msg in reversed(self._context.messages):
@@ -81,7 +110,8 @@ class MossContextInjector(FrameProcessor):
                 for i, s in enumerate(snippets, 1):
                     logger.info("  [{}] {}", i, s.replace("\n", " | ")[:300])
                 if snippets:
-                    ctx = "Retrieved context:\n" + "\n---\n".join(snippets)
+                    self._prune_old_retrieved()
+                    ctx = RETRIEVED_PREFIX + "\n" + "\n---\n".join(snippets)
                     await self.push_frame(
                         LLMMessagesAppendFrame(messages=[{"role": "system", "content": ctx}]),
                         direction,
@@ -171,7 +201,15 @@ class ContextTrimmer(FrameProcessor):
         await super().process_frame(frame, direction)
         msgs = self._context.messages
         if len(msgs) > self._pinned + self._keep_recent:
-            self._context.messages[:] = msgs[: self._pinned] + msgs[-self._keep_recent :]
+            start = len(msgs) - self._keep_recent
+            # Don't cut between an assistant tool_calls message and its tool
+            # result(s): that leaves an orphaned `tool` message, which Groq
+            # rejects with a 400 → no completion → a silent turn (seen during
+            # booking, the only time tool messages exist). Walk the window start
+            # back onto the assistant message that owns the tool result.
+            while start > self._pinned and msgs[start].get("role") == "tool":
+                start -= 1
+            self._context.messages[:] = msgs[: self._pinned] + msgs[start:]
         await self.push_frame(frame, direction)
 
 
