@@ -17,9 +17,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..agents.booking_agent import SUBMIT_TOOL, persist_booking
-from ..agents.groq_client import get_groq
+from ..agents.llm_client import create_chat_completion
 from ..agents.prompts import CHAT_SYSTEM
-from ..config import get_settings
 from ..models import ChatMessage, ChatSession
 from .moss_service import get_moss_service
 
@@ -186,12 +185,6 @@ async def _execute_submit_booking(args: dict) -> dict:
 async def post_user_message(
     db: AsyncSession, session_id: int, user_text: str
 ) -> TurnResult:
-    s = get_settings()
-    # reasoning_effort only applies to gpt-oss / reasoning models; "low" keeps
-    # latency and reasoning-token cost down while preserving reliable tool calls.
-    reasoning_kwargs = (
-        {"reasoning_effort": s.groq_reasoning_effort} if "gpt-oss" in s.groq_model else {}
-    )
     session = await get_session(db, session_id)
     if session.closed_at is not None:
         raise SessionClosedError(f"session {session_id} is closed")
@@ -233,16 +226,13 @@ async def post_user_message(
 
     msgs.extend(_trim_history(history_with_user))
 
-    client = get_groq()
     t0 = time.perf_counter()
 
-    resp = await client.chat.completions.create(
-        model=s.groq_model,
+    resp = await create_chat_completion(
         messages=msgs,  # type: ignore[arg-type]
         tools=[SUBMIT_TOOL],  # type: ignore[arg-type]
         tool_choice="auto",
         temperature=0.3,
-        **reasoning_kwargs,
     )
     msg = resp.choices[0].message
 
@@ -303,11 +293,9 @@ async def post_user_message(
                 "content": json.dumps(result),
             },
         ]
-        follow = await client.chat.completions.create(
-            model=s.groq_model,
+        follow = await create_chat_completion(
             messages=follow_msgs,  # type: ignore[arg-type]
             temperature=0.3,
-            **reasoning_kwargs,
         )
         reply_text = follow.choices[0].message.content or result.get(
             "confirmation", "Done."

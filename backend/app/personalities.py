@@ -40,7 +40,7 @@ PERSONALITIES: dict[str, Personality] = {
         key="jeena",
         name="Jeena",
         provider=TTSProvider.ELEVENLABS,
-        voice_id="7ceZgj78jCCeAW93ItNk",
+        voice_id="56bWURjYFHyYyVf490Dp",
         # style exaggeration trades stability per-generation, which made Jeena
         # fluctuate between turns; raise stability and drop style to keep her steady.
         stability=0.85,

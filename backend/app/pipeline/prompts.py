@@ -6,8 +6,6 @@ from datetime import UTC, datetime
 
 from loguru import logger
 
-from ..config import get_settings
-
 _VOICE_SYSTEM_TEMPLATE = """\
 You are {name}, the AI receptionist at Auris Finance Limited. You are warm,
 genuinely helpful, and a little upbeat — callers should feel welcomed and
@@ -180,15 +178,13 @@ async def update_caller_memory(current: str, note: str) -> str:
     Runs in the background (no latency impact). Returns the updated memory text,
     or "" on error / no meaningful change. Must never raise into the pipeline.
     """
-    from ..agents.groq_client import get_groq
+    from ..agents.llm_client import create_chat_completion
 
-    settings = get_settings()
     user_payload = (
         f"CURRENT MEMORY:\n{current.strip() or '(empty)'}\n\nNEW NOTE:\n{note.strip()}"
     )
     try:
-        resp = await get_groq().chat.completions.create(
-            model=settings.groq_model,
+        resp = await create_chat_completion(
             temperature=0,
             max_tokens=220,
             timeout=8.0,

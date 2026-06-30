@@ -14,6 +14,14 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite+aiosqlite:///./data/auris.db"
 
+    # Active LLM provider. Both Groq and Cerebras expose an OpenAI-compatible
+    # chat-completions API, so call sites stay provider-agnostic via the
+    # llm_model / llm_api_key helpers below.
+    llm_provider: Literal["groq", "cerebras"] = "cerebras"
+    # Provider to fall back to when the primary errors (e.g. Cerebras 5xx/429).
+    # Set "none" to disable fallback. Only providers with an API key are tried.
+    llm_fallback_provider: Literal["groq", "cerebras", "none"] = "groq"
+
     groq_api_key: str = ""
     # gpt-oss-120b is MoE (~5B active params): faster tokens/sec than
     # llama-3.3-70b on Groq AND far more reliable at native tool calls, which
@@ -21,8 +29,11 @@ class Settings(BaseSettings):
     groq_model: str = "openai/gpt-oss-120b"
     # reasoning_effort for gpt-oss models. "low" keeps reasoning tokens tiny
     # (~10-40) so every turn stays low-latency for voice while still emitting
-    # well-formed tool calls. Ignored for non-reasoning models (e.g. llama).
+    # well-formed tool calls. Ignored for non-reasoning models (e.g. llama, gemma).
     groq_reasoning_effort: Literal["low", "medium", "high"] = "low"
+
+    cerebras_api_key: str = ""
+    cerebras_model: str = "gemma-4-31b"
 
     deepgram_api_key: str = ""
 

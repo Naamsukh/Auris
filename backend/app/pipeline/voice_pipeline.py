@@ -40,6 +40,7 @@ from pipecat.serializers.twilio import TwilioFrameSerializer
 from pipecat.services.cartesia.tts import CartesiaTTSService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+from pipecat.services.cerebras.llm import CerebrasLLMService
 from pipecat.services.groq.llm import GroqLLMService
 from pipecat.services.llm_service import FunctionCallResultProperties
 from pipecat.transports.websocket.fastapi import (
@@ -49,6 +50,7 @@ from pipecat.transports.websocket.fastapi import (
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
 from ..agents.booking_agent import persist_booking
+from ..agents.llm_client import api_key_for, model_for, voice_provider
 from ..config import get_settings
 from ..personalities import TTSProvider, get_personality
 from ..services.moss_service import get_moss_service
@@ -231,15 +233,25 @@ async def _run_voice_pipeline(
     # Retry behavior: underlying OpenAI SDK retries up to 2x on connection
     # errors / 429 / 5xx. retry_on_timeout adds one more path for stalled streams.
     #
-    # reasoning_effort is only valid for gpt-oss / reasoning models on Groq;
-    # llama-* reject it, so only pass it through `extra` when the model supports it.
+    # reasoning_effort is only valid for gpt-oss / reasoning models; other
+    # models (llama-*, gemma-*) reject it, so only pass it through `extra`
+    # when the active model supports it.
+    # Groq and Cerebras share the OpenAI-compatible interface. The voice pipeline
+    # builds a single LLM service at startup, so there's no per-request failover
+    # like the chat path; voice_provider() picks the primary (or fallback) that
+    # actually has an API key configured.
+    provider = voice_provider()
+    llm_model = model_for(provider)
     llm_extra: dict = {}
-    if "gpt-oss" in settings.groq_model:
+    if "gpt-oss" in llm_model:
         llm_extra["reasoning_effort"] = settings.groq_reasoning_effort
-    llm = GroqLLMService(
-        api_key=settings.groq_api_key,
-        settings=GroqLLMService.Settings(
-            model=settings.groq_model,
+    llm_service_cls = (
+        CerebrasLLMService if provider == "cerebras" else GroqLLMService
+    )
+    llm = llm_service_cls(
+        api_key=api_key_for(provider),
+        settings=llm_service_cls.Settings(
+            model=llm_model,
             extra=llm_extra,
         ),
         retry_on_timeout=True,
