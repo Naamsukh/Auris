@@ -43,8 +43,8 @@ async def init_db() -> None:
 
 # Columns added after a table's first deploy. `create_all` only creates missing
 # tables, never alters existing ones, and this project has no migration tool, so
-# we add late columns idempotently here. SQLite/Postgres both accept the plain
-# `ADD COLUMN`; the inspector guard makes re-runs a no-op.
+# we add late columns idempotently here via a plain Postgres `ADD COLUMN`; the
+# inspector guard makes re-runs a no-op.
 _LATE_COLUMNS: dict[str, dict[str, str]] = {
     "bookings": {"caller_context": "TEXT"},
 }

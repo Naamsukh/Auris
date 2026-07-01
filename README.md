@@ -19,17 +19,18 @@ PSTN ───▶│   Twilio      │── audio ws ──▶│  FastAPI /ws/
                                          └──────────────────────────────┘
                                               │
                                               ▼
-                                          SQLite (FAQs, Bookings, Transcripts)
+                                          Postgres + pgvector (FAQs, Bookings, Transcripts)
 ```
 
-The text path (`/ws/chat`) routes through `router_agent → faq_agent | booking_agent`, uses Moss directly via the `moss` SDK, and writes the same `Booking` rows. No STT/TTS, no Pipecat — useful for testing agent logic in isolation. Both paths use Groq for LLM inference (default model `llama-3.3-70b-versatile`, configurable via `GROQ_MODEL`).
+The text path (`/ws/chat`) routes through `router_agent → faq_agent | booking_agent`, retrieves FAQs from Postgres + pgvector (OpenAI embeddings), and writes the same `Booking` rows. No STT/TTS, no Pipecat — useful for testing agent logic in isolation. Both paths use Groq for LLM inference (default model `llama-3.3-70b-versatile`, configurable via `GROQ_MODEL`).
 
 ## Prerequisites
 
 - Python 3.12
 - [`uv`](https://docs.astral.sh/uv/) (`brew install uv` or `curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - A Twilio account, phone number, and an [`ngrok`](https://ngrok.com/) tunnel for inbound calls
-- Accounts/keys for: Groq, Deepgram, ElevenLabs, Moss
+- Accounts/keys for: Groq, Deepgram, ElevenLabs, OpenAI (FAQ embeddings)
+- A Postgres database with the `pgvector` extension (see `docker-compose.yml`)
 
 ## Local development with `uv`
 
