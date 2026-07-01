@@ -42,7 +42,7 @@ PERSONALITIES: dict[str, Personality] = {
         key="jeena",
         name="Jeena",
         provider=TTSProvider.ELEVENLABS,
-        voice_id="56bWURjYFHyYyVf490Dp",
+        voice_id="7ceZgj78jCCeAW93ItNk",
     ),
     "kylee": Personality(
         key="kylee",
