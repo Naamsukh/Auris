@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...config import get_settings
 from ...database import get_db
 from ...schemas import HealthOut
-from ...services.moss_service import get_moss_service
+from ...services.faq_retrieval import get_faq_retrieval_service
 
 router = APIRouter(tags=["health"])
 
@@ -15,8 +15,9 @@ router = APIRouter(tags=["health"])
     response_model=HealthOut,
     summary="Service health check",
     description=(
-        "Reports liveness and the status of dependent services (database, Moss). "
-        "Used by orchestrators and the Streamlit admin UI to verify connectivity."
+        "Reports liveness and the status of dependent services (database, FAQ "
+        "retrieval). Used by orchestrators and the Streamlit admin UI to verify "
+        "connectivity."
     ),
 )
 async def health(db: AsyncSession = Depends(get_db)) -> HealthOut:
@@ -27,11 +28,11 @@ async def health(db: AsyncSession = Depends(get_db)) -> HealthOut:
     except Exception:  # noqa: BLE001
         db_ok = False
 
-    moss_ok = await get_moss_service().ping()
+    retrieval_ok = await get_faq_retrieval_service().ping()
 
     return HealthOut(
         status="ok" if db_ok else "degraded",
         app_env=settings.app_env,
         db_ok=db_ok,
-        moss_ok=moss_ok,
+        retrieval_ok=retrieval_ok,
     )

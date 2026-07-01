@@ -1,7 +1,7 @@
 """Pipecat voice pipeline for Twilio / Telnyx Media Streams.
 
 Wires:
-    <provider> (mu-law audio) -> STT (Deepgram) -> MossContextInjector ->
+    <provider> (mu-law audio) -> STT (Deepgram) -> FaqContextInjector ->
     Groq LLM (with submit_booking / remember tools) -> TTS -> UserIdleHandler
     -> TranscriptRecorder -> <provider>.
 
@@ -38,9 +38,9 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.serializers.telnyx import TelnyxFrameSerializer
 from pipecat.serializers.twilio import TwilioFrameSerializer
 from pipecat.services.cartesia.tts import CartesiaTTSService
+from pipecat.services.cerebras.llm import CerebrasLLMService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
-from pipecat.services.cerebras.llm import CerebrasLLMService
 from pipecat.services.groq.llm import GroqLLMService
 from pipecat.services.llm_service import FunctionCallResultProperties
 from pipecat.transports.websocket.fastapi import (
@@ -53,11 +53,11 @@ from ..agents.booking_agent import persist_booking
 from ..agents.llm_client import api_key_for, model_for, voice_provider
 from ..config import get_settings
 from ..personalities import TTSProvider, get_personality
-from ..services.moss_service import get_moss_service
+from ..services.faq_retrieval import get_faq_retrieval_service
 from .call_persistence import finalize_call, record_call_start, serialize_caller_context
 from .processors import (
     ContextTrimmer,
-    MossContextInjector,
+    FaqContextInjector,
     STTDebugLogger,
     TranscriptRecorder,
     UserIdleHandler,
@@ -402,7 +402,7 @@ async def _run_voice_pipeline(
     # -------------------------------------------------------------------------
     # Processors + pipeline assembly
     # -------------------------------------------------------------------------
-    moss_injector = MossContextInjector(get_moss_service(), context, top_k=5)
+    faq_injector = FaqContextInjector(get_faq_retrieval_service(), context, top_k=5)
     context_trimmer = ContextTrimmer(context, keep_recent=12)
     transcript_recorder = TranscriptRecorder(call_sid, caller_number)
     idle_handler = UserIdleHandler(idle_timeout=5.0, max_idle_count=3)
@@ -427,9 +427,9 @@ async def _run_voice_pipeline(
             transport.input(),
             stt,
             STTDebugLogger(),
-            # Inject Moss context BEFORE the user aggregator so the
+            # Inject retrieved FAQ context BEFORE the user aggregator so the
             # LLMMessagesAppendFrame lands in the context before the LLM call.
-            moss_injector,
+            faq_injector,
             context_aggregator.user(),
             context_trimmer,
             llm,

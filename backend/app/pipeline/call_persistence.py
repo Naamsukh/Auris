@@ -77,7 +77,7 @@ def serialize_caller_context(messages: list) -> str:
     """Render the LLM context as a compact caller-context snapshot.
 
     Skips the root system prompt (index 0) and any other system messages
-    (Moss injections), keeping user/assistant turns only.
+    (retrieval injections), keeping user/assistant turns only.
     """
     lines: list[str] = []
     for i, msg in enumerate(messages):

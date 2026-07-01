@@ -54,7 +54,7 @@ def main() -> int:
 
     headers = {"X-Admin-Key": admin_key}
 
-    # Generous per-request timeout: each /faqs POST reloads the Moss index.
+    # Generous per-request timeout: each /faqs POST computes an OpenAI embedding.
     with httpx.Client(base_url=backend_url, timeout=120.0) as client:
         print(f"Backend: {backend_url}")
 

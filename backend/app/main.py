@@ -43,7 +43,7 @@ def create_app() -> FastAPI:
         version="0.1.0",
         description=(
             "Inbound Twilio calls flow through a Pipecat voice pipeline; the "
-            "LLM self-routes via tool selection (Moss-retrieved FAQs vs the "
+            "LLM self-routes via tool selection (pgvector-retrieved FAQs vs the "
             "submit_booking tool). The /chat HTTP API exposes the same agent "
             "over text with persistent sessions for testing and admin use."
         ),

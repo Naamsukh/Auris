@@ -11,7 +11,7 @@ backend, _ = require_session()
 st.title("Chat with the agent")
 st.caption(
     "Text-only chat with persistent sessions. Mirrors the voice agent: "
-    "Moss-retrieved FAQs + submit_booking tool, with the last few turns of context."
+    "pgvector-retrieved FAQs + submit_booking tool, with the last few turns of context."
 )
 
 

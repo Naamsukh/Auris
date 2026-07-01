@@ -1,7 +1,7 @@
 """FAQ corpus parsed from the NZ Voice Agent Training Manual (May 2026).
 
 Each entry is (code, question, answer). `question` is the most natural caller
-phrasing — Moss embeddings handle paraphrases, so we don't need every trigger.
+phrasing — vector embeddings handle paraphrases, so we don't need every trigger.
 `code` is the manual's internal topic ID for traceability.
 
 DANGEROUS deflection scripts (D01-D05) are intentionally indexed too: the agent

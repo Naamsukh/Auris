@@ -23,17 +23,18 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from .call_persistence import record_transcript
 
-# Header prefix that marks a Moss-injected "retrieved context" system message.
+# Header prefix that marks an injected "retrieved context" system message.
 # Used both to render the block and to identify/prune older blocks so they don't
 # accumulate in the LLM context.
 RETRIEVED_PREFIX = "Retrieved context:"
 
 
-class MossContextInjector(FrameProcessor):
-    """Queries Moss on each user transcription and prepends retrieved snippets
-    to the LLM context as a system message before the LLM runs.
+class FaqContextInjector(FrameProcessor):
+    """Queries the FAQ retrieval service (Postgres + pgvector) on each user
+    transcription and prepends retrieved snippets to the LLM context as a system
+    message before the LLM runs.
 
-    Skips Moss when the bot's last turn was a booking slot-fill question
+    Skips retrieval when the bot's last turn was a booking slot-fill question
     (name / date / reason), saving ~100-500ms per booking turn.
     """
 
@@ -49,10 +50,10 @@ class MossContextInjector(FrameProcessor):
     )
 
     def __init__(
-        self, moss_service, context: LLMContext, top_k: int = 5, keep_last: int = 2
+        self, retrieval_service, context: LLMContext, top_k: int = 5, keep_last: int = 2
     ) -> None:
         super().__init__()
-        self._moss_service = moss_service
+        self._retrieval_service = retrieval_service
         self._context = context
         self._top_k = top_k
         self._keep_last = keep_last
@@ -99,14 +100,14 @@ class MossContextInjector(FrameProcessor):
         ):
             user_text = frame.text.strip()
             if self._last_turn_was_booking_slot():
-                logger.info("Moss skipped (booking slot turn) | query={!r}", user_text)
+                logger.info("FAQ retrieval skipped (booking slot turn) | query={!r}", user_text)
             else:
                 try:
-                    snippets = await self._moss_service.query(user_text, top_k=self._top_k)
+                    snippets = await self._retrieval_service.query(user_text, top_k=self._top_k)
                 except Exception as e:  # noqa: BLE001
-                    logger.warning("Moss query failed: {}", e)
+                    logger.warning("FAQ retrieval query failed: {}", e)
                     snippets = []
-                logger.info("Moss retrieval | query={!r} | hits={}", user_text, len(snippets))
+                logger.info("FAQ retrieval | query={!r} | hits={}", user_text, len(snippets))
                 for i, s in enumerate(snippets, 1):
                     logger.info("  [{}] {}", i, s.replace("\n", " | ")[:300])
                 if snippets:

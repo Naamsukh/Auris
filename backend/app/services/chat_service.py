@@ -1,6 +1,6 @@
 """Chat session service: persistence + per-turn LLM loop.
 
-Mirrors the voice pipeline's behavior over HTTP — Moss retrieval (with
+Mirrors the voice pipeline's behavior over HTTP — FAQ retrieval (with
 booking-slot skip), context trim to last N turns, single Groq call with the
 `submit_booking` tool, follow-up call to summarize tool results.
 """
@@ -20,7 +20,7 @@ from ..agents.booking_agent import SUBMIT_TOOL, persist_booking
 from ..agents.llm_client import create_chat_completion
 from ..agents.prompts import CHAT_SYSTEM
 from ..models import ChatMessage, ChatSession
-from .moss_service import get_moss_service
+from .faq_retrieval import get_faq_retrieval_service
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ HISTORY_KEEP_RECENT = 10
 
 # Phrases that mark the bot's most recent assistant turn as a booking slot
 # question. When the bot last asked "what's your name?" etc., the user's next
-# message is a slot value, not an FAQ question — skipping Moss saves a round
+# message is a slot value, not an FAQ question — skipping retrieval saves a round
 # trip. Same list as voice_pipeline._BOOKING_SLOT_PHRASES.
 _BOOKING_SLOT_PHRASES = (
     "full name",
@@ -203,25 +203,25 @@ async def post_user_message(
 
     msgs: list[dict] = [{"role": "system", "content": _build_system_prompt()}]
 
-    # Moss retrieval (skip on booking-slot turns).
-    moss_used = False
+    # FAQ retrieval (skip on booking-slot turns).
+    retrieval_used = False
     if _last_assistant_was_booking_slot(existing):
-        logger.info("Moss skipped (booking slot turn) | query=%r", user_text)
+        logger.info("FAQ retrieval skipped (booking slot turn) | query=%r", user_text)
     else:
         try:
-            snippets = await get_moss_service().query(user_text, top_k=5)
+            snippets = await get_faq_retrieval_service().query(user_text, top_k=5)
         except Exception as e:  # noqa: BLE001
-            logger.warning("Moss query failed: %s", e)
+            logger.warning("FAQ retrieval query failed: %s", e)
             snippets = []
         if snippets:
             ctx = "Retrieved context:\n" + "\n---\n".join(snippets)
             msgs.append({"role": "system", "content": ctx})
-            moss_used = True
+            retrieval_used = True
         logger.info(
-            "Moss retrieval | query=%r | hits=%d | used=%s",
+            "FAQ retrieval | query=%r | hits=%d | used=%s",
             user_text,
             len(snippets),
-            moss_used,
+            retrieval_used,
         )
 
     msgs.extend(_trim_history(history_with_user))

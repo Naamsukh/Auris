@@ -20,6 +20,5 @@ class FAQOut(FAQBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    moss_doc_id: str | None
     created_at: datetime
     updated_at: datetime

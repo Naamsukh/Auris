@@ -66,7 +66,7 @@ def main() -> None:
 
     st.title("Welcome")
     st.markdown(
-        "- **FAQ Manager** — upload, edit, and delete FAQs (indexed in Moss)\n"
+        "- **FAQ Manager** — upload, edit, and delete FAQs (embedded into pgvector)\n"
         "- **Outbound Call** — trigger a test call via Twilio\n"
         "- **Chat** — text-only chat with the agent (bypasses STT/TTS)\n"
         "- **Bookings** — view appointments captured during calls\n"

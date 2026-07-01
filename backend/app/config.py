@@ -12,7 +12,7 @@ class Settings(BaseSettings):
 
     admin_api_key: str = "change-me"
 
-    database_url: str = "sqlite+aiosqlite:///./data/auris.db"
+    database_url: str = "postgresql+asyncpg://auris:auris@localhost:5432/auris"
 
     # Active LLM provider. Both Groq and Cerebras expose an OpenAI-compatible
     # chat-completions API, so call sites stay provider-agnostic via the
@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     cerebras_api_key: str = ""
     cerebras_model: str = "gemma-4-31b"
 
+    # OpenAI — used for FAQ embeddings (pgvector retrieval). text-embedding-3-small
+    # is natively 1536 dims, which stays under pgvector's 2000-dim ANN-index limit
+    # so an HNSW index can be built for fast approximate nearest-neighbour search.
+    openai_api_key: str = ""
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dim: int = 1536
+
     deepgram_api_key: str = ""
 
     elevenlabs_api_key: str = ""
@@ -50,10 +57,6 @@ class Settings(BaseSettings):
     telnyx_connection_id: str = ""
     telnyx_phone_number: str = ""
     telnyx_websocket_url: str = ""
-
-    moss_project_id: str = ""
-    moss_project_key: str = ""
-    moss_index_name: str = "auris-faqs"
 
     backend_url: str = "http://localhost:8000"
 

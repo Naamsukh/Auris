@@ -21,11 +21,24 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 
 async def init_db() -> None:
+    from sqlalchemy import text
+
     from .models import booking, call, chat, faq, transcript  # noqa: F401  register mappers
 
     async with engine.begin() as conn:
+        # pgvector must exist before create_all builds the faqs.embedding column.
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_backfill_columns)
+        # HNSW cosine index for fast ANN search. Exact scan is instant at this
+        # corpus size, so this is cheap insurance that keeps queries fast as the
+        # FAQ set grows. IF NOT EXISTS makes re-runs a no-op.
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS faqs_embedding_hnsw "
+                "ON faqs USING hnsw (embedding vector_cosine_ops)"
+            )
+        )
 
 
 # Columns added after a table's first deploy. `create_all` only creates missing
