@@ -1,6 +1,22 @@
 name: auris
 
 services:
+  db:
+    container_name: auris-db-pg
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: auris
+      POSTGRES_PASSWORD: auris
+      POSTGRES_DB: auris
+    volumes:
+      - auris-pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auris -d auris"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   backend:
     container_name: auris-backend
     build:
@@ -10,15 +26,22 @@ services:
     env_file:
       - ../.env
     environment:
-      - DATABASE_URL=sqlite+aiosqlite:////app/data/auris.db
+      # Postgres over the compose network (host = service name `db`). This
+      # overrides any DATABASE_URL in ../.env, so the app always uses Postgres.
+      - DATABASE_URL=postgresql+asyncpg://auris:auris@db:5432/auris
     ports:
       - "8000:8000"
     volumes:
       # Hot-reload: every .py change in ./backend triggers uvicorn reload
       # without rebuilding the image.
       - ../backend:/app/backend
+      # Retained so the old SQLite data (/app/data/auris.db) survives for a
+      # one-time migration; no longer used by the app itself.
       - auris-db:/app/data
     restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
       interval: 10s
@@ -60,3 +83,4 @@ services:
 
 volumes:
   auris-db:
+  auris-pgdata:
