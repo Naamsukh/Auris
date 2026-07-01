@@ -2,7 +2,7 @@
 
 Reads BACKEND_URL and ADMIN_API_KEY straight from the repo-root .env (no shell
 sourcing needed). Lists every FAQ via GET /faqs, deletes them one by one, then
-POSTs each entry from `manual_faqs.FAQS`.
+POSTs each entry from `app.faq_corpus.FAQS`.
 
 Usage (from repo root):
     uv run python backend/scripts/reseed_faqs.py
@@ -17,8 +17,8 @@ from pathlib import Path
 import httpx
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from manual_faqs import FAQS  # type: ignore[import-not-found]  # noqa: E402
+sys.path.insert(0, str(REPO_ROOT / "backend"))
+from app.faq_corpus import FAQS  # noqa: E402
 
 
 def load_dotenv(path: Path) -> None:
