@@ -308,12 +308,15 @@ dependencies = [
     { name = "pipecat-ai", extra = ["cartesia", "deepgram", "elevenlabs", "groq", "websocket"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "python-dotenv" },
     { name = "sqlalchemy" },
-    { name = "streamlit" },
     { name = "twilio" },
     { name = "uvicorn", extra = ["standard"] },
-    { name = "websockets" },
+]
+
+[package.optional-dependencies]
+ui = [
+    { name = "httpx" },
+    { name = "streamlit" },
 ]
 
 [package.dev-dependencies]
@@ -330,18 +333,18 @@ requires-dist = [
     { name = "greenlet", specifier = ">=3.1" },
     { name = "groq", specifier = ">=0.11" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "httpx", marker = "extra == 'ui'", specifier = ">=0.27" },
     { name = "openai", specifier = ">=1.0" },
     { name = "pgvector", specifier = ">=0.3" },
     { name = "pipecat-ai", extras = ["cartesia", "deepgram", "elevenlabs", "groq", "silero", "websocket"], specifier = "==1.1.0" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
-    { name = "python-dotenv", specifier = ">=1.0" },
     { name = "sqlalchemy", specifier = ">=2.0.36" },
-    { name = "streamlit", specifier = ">=1.40" },
+    { name = "streamlit", marker = "extra == 'ui'", specifier = ">=1.40" },
     { name = "twilio", specifier = ">=9.3" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
-    { name = "websockets", specifier = ">=13" },
 ]
+provides-extras = ["ui"]
 
 [package.metadata.requires-dev]
 dev = [
