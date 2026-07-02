@@ -5,8 +5,14 @@ ENV PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1
 
+# Runtime-only OS deps: curl for the container healthcheck, ca-certificates for
+# outbound TLS. Deliberately NOT installed:
+#   - build-essential: every Python dep (torch, soxr, asyncpg, pydantic-core, …)
+#     ships prebuilt manylinux wheels, so no compiler is needed.
+#   - ffmpeg: pipecat resamples audio via the `soxr` wheel, not PyAV/ffmpeg.
+# Dropping these removes ~800 MB of apt packages (ffmpeg's libav*/mesa/x11 tree).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl ca-certificates build-essential ffmpeg \
+    curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
