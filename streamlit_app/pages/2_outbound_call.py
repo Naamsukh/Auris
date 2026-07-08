@@ -12,9 +12,9 @@ st.caption(
 
 PROVIDERS = ["telnyx", "twilio"]
 # Grace (Cartesia) first so it is the default; Jeena/Kylee use ElevenLabs.
-PERSONALITIES = ["grace", "jeena", "kylee"]
+PERSONALITIES = ["grace", "maia", "jeena", "kylee"]
 # Keys whose voice is served by Cartesia — labelled "(c)" in the dropdown.
-CARTESIA_PERSONALITIES = {"grace"}
+CARTESIA_PERSONALITIES = {"grace", "maia"}
 
 
 def _personality_label(key: str) -> str:
