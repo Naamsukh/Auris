@@ -56,6 +56,12 @@ PERSONALITIES: dict[str, Personality] = {
         provider=TTSProvider.CARTESIA,
         voice_id="a4a16c5e-5902-4732-b9b6-2a48efd2e11b",
     ),
+    "maia": Personality(
+        key="maia",
+        name="Maia",
+        provider=TTSProvider.CARTESIA,
+        voice_id="5a033900-2ed6-4fd4-a257-707f2688e713",
+    ),
 }
 
 DEFAULT_PERSONALITY = "jeena"
