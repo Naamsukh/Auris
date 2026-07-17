@@ -20,11 +20,17 @@ class Call(Base):
     # Provider call id when available, otherwise a generated UUID. Shared with
     # call_transcripts.call_sid and bookings.call_sid so a call ties together.
     call_sid: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # Internal per-call correlation id (same value bound via logger.contextualize
+    # in voice_pipeline.py), so a `calls` row can be traced back to its log lines
+    # via `grep call:<id>` without needing the provider's call_sid.
+    call_id: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
     provider: Mapped[str] = mapped_column(String(16), nullable=False)  # twilio | telnyx
     direction: Mapped[str] = mapped_column(String(16), nullable=False)  # inbound | outbound
     # The user's number: caller for inbound, dialed party for outbound.
     phone_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
     caller_context: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Full turn-by-turn transcript, rendered from call_transcripts at hangup.
+    full_transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
     booking_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
