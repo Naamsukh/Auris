@@ -11,6 +11,7 @@ import {
 
 import { backendFetch } from "@/lib/backend";
 import type { AdminStats, Health } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { QuickActionCard } from "@/components/dashboard/quick-action-card";
 import { FeaturePanel } from "@/components/dashboard/feature-panel";
@@ -33,12 +34,7 @@ export default async function DashboardPage() {
 
   return (
     <div className="flex flex-col gap-8">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
-          <p className="text-sm text-muted-foreground">Auris admin panel</p>
-        </div>
-      </div>
+      <PageHeader title="Dashboard" description="Auris Control Panel" />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard icon={Phone} value={stats?.total_calls ?? "—"} label="Total Calls" />

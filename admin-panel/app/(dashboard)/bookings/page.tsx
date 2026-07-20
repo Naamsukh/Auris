@@ -1,5 +1,6 @@
 import { backendFetch } from "@/lib/backend";
 import type { Booking } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
@@ -24,12 +25,10 @@ export default async function BookingsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Bookings</h1>
-        <p className="text-sm text-muted-foreground">
-          Appointments captured by the booking agent during calls.
-        </p>
-      </div>
+      <PageHeader
+        title="Bookings"
+        description="Appointments captured by the booking agent during calls."
+      />
 
       <Card>
         <CardContent className="px-0">

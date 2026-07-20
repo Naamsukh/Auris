@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import { ArrowRight } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
 
 export function FeaturePanel({
   icon: Icon,
@@ -22,17 +23,25 @@ export function FeaturePanel({
   return (
     <Card className="flex h-full flex-col">
       <CardHeader>
-        <div className="mb-2 flex size-9 items-center justify-center rounded-lg bg-muted">
-          <Icon className="size-4.5 text-foreground" />
+        <div className="flex items-center gap-3">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background/50">
+            <Icon className="size-4 text-muted-foreground" strokeWidth={1.75} />
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <CardTitle className="text-sm">{title}</CardTitle>
+            <CardDescription className="text-xs">{description}</CardDescription>
+          </div>
         </div>
-        <CardTitle>{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-1 flex-col justify-between gap-4">
-        <ul className="flex flex-col gap-3">
+      <Separator />
+      <CardContent className="flex flex-1 flex-col justify-between gap-5">
+        <ul className="flex flex-col gap-3.5">
           {features.map((feature) => (
-            <li key={feature.label} className="flex items-center gap-2 text-sm text-muted-foreground">
-              <feature.icon className="size-4 shrink-0" />
+            <li
+              key={feature.label}
+              className="flex items-center gap-2.5 text-[13px] text-muted-foreground"
+            >
+              <feature.icon className="size-4 shrink-0" strokeWidth={1.75} />
               {feature.label}
             </li>
           ))}

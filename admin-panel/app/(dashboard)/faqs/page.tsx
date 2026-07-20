@@ -1,5 +1,6 @@
 import { backendFetch } from "@/lib/backend";
 import type { Faq } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
 import { FaqManager } from "@/components/faqs/faq-manager";
 
 async function getFaqs(): Promise<Faq[]> {
@@ -13,12 +14,10 @@ export default async function FaqsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">FAQs</h1>
-        <p className="text-sm text-muted-foreground">
-          Persisted to Postgres and embedded (OpenAI) into pgvector for retrieval during calls.
-        </p>
-      </div>
+      <PageHeader
+        title="FAQs"
+        description="Persisted to Postgres and embedded (OpenAI) into pgvector for retrieval during calls."
+      />
       <FaqManager initialFaqs={faqs} />
     </div>
   );

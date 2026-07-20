@@ -3,6 +3,7 @@ import { ArrowRight } from "lucide-react";
 
 import { backendFetch } from "@/lib/backend";
 import type { Call } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
@@ -56,12 +57,10 @@ export default async function CallsPage(props: PageProps<"/calls">) {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Calls</h1>
-        <p className="text-sm text-muted-foreground">
-          Every inbound and outbound call, with the captured context and transcript.
-        </p>
-      </div>
+      <PageHeader
+        title="Calls"
+        description="Every inbound and outbound call, with the captured context and transcript."
+      />
 
       <form className="flex flex-wrap items-end gap-3" action="/calls">
         <div className="flex flex-col gap-1.5">
