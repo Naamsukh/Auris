@@ -62,25 +62,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  streamlit:
-    container_name: auris-streamlit
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.streamlit
-    image: auris-streamlit:dev
-    env_file:
-      - ../.env
-    environment:
-      - BACKEND_URL=http://backend:8000
-    ports:
-      - "8501:8501"
-    volumes:
-      - ../streamlit_app:/app/streamlit_app
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_healthy
-
   admin-panel:
     container_name: auris-admin-panel
     build:
