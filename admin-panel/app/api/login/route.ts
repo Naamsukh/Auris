@@ -28,10 +28,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid admin key" }, { status: 401 });
   }
 
+  // A `Secure` cookie is silently dropped by the browser on a plain HTTP
+  // connection — checking NODE_ENV instead of the actual request scheme
+  // meant the cookie never got set at all when deployed without TLS in
+  // front (e.g. hitting the EC2 box directly over http://), so login would
+  // "succeed" (verify returns 200) but bounce straight back to /login on
+  // the next request. Trust X-Forwarded-Proto first (reverse proxy/ALB
+  // terminating TLS), falling back to the request's own scheme.
+  const forwardedProto = request.headers.get("x-forwarded-proto");
+  const isHttps = forwardedProto
+    ? forwardedProto === "https"
+    : new URL(request.url).protocol === "https:";
+
   const response = NextResponse.json({ ok: true });
   response.cookies.set(ADMIN_COOKIE_NAME, key, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: isHttps,
     sameSite: "lax",
     path: "/",
     maxAge: 60 * 60 * 24 * 7,
