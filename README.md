@@ -1,6 +1,6 @@
 # Auris — Finance AI Voice Agent
 
-A voice agent for finance firms. Inbound Twilio calls flow through a Pipecat voice pipeline; an LLM router decides whether the caller wants to ask an FAQ (answered via Moss retrieval) or book a meeting. A WebSocket chat endpoint exposes the same agent over text for quick testing without STT/TTS, and a Streamlit admin app manages FAQs, places test calls, and lets you chat with the agent.
+A voice agent for finance firms. Inbound Twilio calls flow through a Pipecat voice pipeline; an LLM router decides whether the caller wants to ask an FAQ (answered via Moss retrieval) or book a meeting. A WebSocket chat endpoint exposes the same agent over text for quick testing without STT/TTS, and a Next.js admin panel manages FAQs, places test calls, and lets you chat with the agent.
 
 ## Architecture
 
@@ -10,8 +10,8 @@ PSTN ───▶│   Twilio      │── audio ws ──▶│  FastAPI /ws/
         └───────────────┘                │     │                        │
                                          │     ▼  Pipecat Pipeline      │
         ┌───────────────┐                │  Deepgram STT                │
-        │   Streamlit   │── HTTP/WS ────▶│   ↓                          │
-        │  admin app    │                │  MossContextInjector (custom)│
+        │  Admin Panel  │── HTTP/WS ────▶│   ↓                          │
+        │  (Next.js)    │                │  MossContextInjector (custom)│
         └───────────────┘                │   ↓                          │
                                          │  Groq LLM (+ submit_booking) │
                                          │   ↓                          │
@@ -45,11 +45,14 @@ uv run uvicorn backend.app.main:app --reload --port 8000
 In another terminal:
 
 ```bash
-uv run streamlit run streamlit_app/app.py
+cd admin-panel
+cp .env.example .env.local   # set BACKEND_URL if not the default localhost:8000
+npm install
+npm run dev
 ```
 
 - Backend Swagger UI: <http://localhost:8000/docs>
-- Streamlit admin: <http://localhost:8501>
+- Admin panel: <http://localhost:3000>
 
 ## Local development with Docker
 
@@ -58,7 +61,7 @@ cp .env.example .env
 docker compose -f docker/docker-compose.yml up --build
 ```
 
-The backend service mounts `./backend` into the container so any `.py` change triggers `uvicorn --reload` without rebuilding the image. Same for Streamlit.
+The backend service mounts `./backend` into the container so any `.py` change triggers `uvicorn --reload` without rebuilding the image.
 
 ## Exposing locally for Twilio Media Streams (outbound only)
 
@@ -77,7 +80,7 @@ In `.env` set the **base** URL (no path — the code appends `/ws/twilio`):
 TWILIO_WEBSOCKET_URL=wss://abc-12-34.ngrok-free.dev
 ```
 
-Place a call (Streamlit page 2, or curl):
+Place a call (admin panel's Outbound Call page, or curl):
 
 ```bash
 curl -X POST http://localhost:8000/admin/outbound \
@@ -98,7 +101,7 @@ and the agent greets them immediately.
 
 The fastest way to verify the agent without setting up Twilio:
 
-1. Sign in to Streamlit with `ADMIN_API_KEY`.
+1. Sign in to the admin panel with `ADMIN_API_KEY`.
 2. **FAQ Manager** → add a few FAQs (they'll be indexed in Moss).
 3. **Chat** → ask one of the FAQ questions; you should see the answer come back.
 4. **Chat** → say "I want to book a meeting Friday at 3pm with John about portfolio rebalancing"; the booking agent slot-fills and writes a `Booking` row.
@@ -118,7 +121,7 @@ See [.env.example](.env.example). All values are read by [backend/app/config.py]
 | Variable | Notes |
 |---|---|
 | `APP_ENV` | When `local`, Twilio signature validation is skipped on `/twilio/inbound`. Set to `dev` or `prod` once a public URL is in place. |
-| `ADMIN_API_KEY` | Shared key for FAQ CRUD endpoints and the Streamlit login gate. |
+| `ADMIN_API_KEY` | Shared key for FAQ CRUD endpoints and the admin panel login gate. |
 | `TWILIO_WEBSOCKET_URL` | Public `wss://` URL Twilio streams audio to. Derived `https://` form is used for the inbound webhook. |
 | `MOSS_INDEX_NAME` | Single index name; FAQs are upserted as documents in this index. |
 | `GROQ_MODEL` | Default `llama-3.3-70b-versatile` — supports JSON mode and tool calling. For lower latency at the cost of quality, try `llama-3.1-8b-instant`. |
@@ -137,12 +140,10 @@ backend/app/
   agents/            prompts, router_agent, faq_agent, booking_agent
   pipeline/          voice_pipeline.py (Pipecat + Twilio media streams)
   services/          moss_service, twilio_service
-streamlit_app/
-  app.py             login + landing
-  pages/             1_faq_manager, 2_outbound_call, 3_chat
+admin-panel/         Next.js admin panel (FAQs, calls, bookings, chat, agents)
 docker/
   Dockerfile.backend
-  Dockerfile.streamlit
+  Dockerfile.admin-panel
   docker-compose.yml
 ```
 

@@ -1,8 +1,8 @@
 .DEFAULT_GOAL := help
 COMPOSE := docker compose -f docker/docker-compose.yml
 
-.PHONY: help install sync backend streamlit dev fmt lint check \
-        up up-build down restart logs ps shell-backend shell-streamlit \
+.PHONY: help install sync backend fmt lint check \
+        up up-build down restart logs ps shell-backend \
         ngrok db-reset clean
 
 help:  ## Show this help
@@ -17,23 +17,14 @@ install: sync  ## Alias for sync
 backend:  ## Run FastAPI locally with --reload
 	uv run uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000
 
-streamlit:  ## Run Streamlit admin app locally
-	uv run streamlit run streamlit_app/app.py
-
-dev:  ## Run backend + streamlit in parallel (uses & ; Ctrl-C kills both)
-	@trap 'kill 0' INT; \
-	uv run uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000 & \
-	uv run streamlit run streamlit_app/app.py & \
-	wait
-
 fmt:  ## ruff format
-	uv run ruff format backend streamlit_app
+	uv run ruff format backend
 
 lint:  ## ruff check (with --fix)
-	uv run ruff check --fix backend streamlit_app
+	uv run ruff check --fix backend
 
 check:  ## ruff check + import smoke-test
-	uv run ruff check backend streamlit_app
+	uv run ruff check backend
 	uv run python -c "from backend.app.main import app; import backend.app.pipeline.voice_pipeline; print('imports ok')"
 
 # ----- Docker -----
@@ -57,9 +48,6 @@ ps:  ## Show docker service status
 
 shell-backend:  ## Exec into the backend container
 	$(COMPOSE) exec backend bash
-
-shell-streamlit:  ## Exec into the streamlit container
-	$(COMPOSE) exec streamlit bash
 
 # ----- Utility -----
 ngrok:  ## Start ngrok tunnel to localhost:8000 (set TWILIO_WEBSOCKET_URL from the wss URL)
