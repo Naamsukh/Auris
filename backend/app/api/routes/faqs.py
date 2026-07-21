@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...database import get_db
 from ...models import FAQ
-from ...schemas import FAQCreate, FAQOut, FAQUpdate
+from ...schemas import FAQCreate, FAQOut, FAQUpdate, Page
 from ...security import require_admin_key
 from ...services.embeddings import embed_text
 
@@ -16,10 +16,21 @@ def _doc_text(question: str, answer: str) -> str:
     return f"Q: {question}\nA: {answer}"
 
 
-@router.get("", response_model=list[FAQOut], summary="List all FAQs")
-async def list_faqs(db: AsyncSession = Depends(get_db)) -> list[FAQ]:
-    res = await db.execute(select(FAQ).order_by(FAQ.created_at.desc()))
-    return list(res.scalars().all())
+@router.get("", response_model=Page[FAQOut], summary="List FAQs (paginated)")
+async def list_faqs(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+) -> Page[FAQOut]:
+    total = (await db.execute(select(func.count()).select_from(FAQ))).scalar_one()
+    res = await db.execute(
+        select(FAQ)
+        .order_by(FAQ.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    items = list(res.scalars().all())
+    return Page(items=items, total=total, page=page, page_size=page_size)
 
 
 @router.get("/{faq_id}", response_model=FAQOut, summary="Get one FAQ")

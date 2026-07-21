@@ -4,6 +4,7 @@ from .call import CallOut, CallTranscriptOut
 from .chat import ChatMessage, OutboundCallRequest
 from .faq import FAQCreate, FAQOut, FAQUpdate
 from .health import HealthOut
+from .pagination import Page
 
 __all__ = [
     "AdminStatsOut",
@@ -16,5 +17,6 @@ __all__ = [
     "FAQUpdate",
     "HealthOut",
     "OutboundCallRequest",
+    "Page",
     "PersonalityOut",
 ]

@@ -30,7 +30,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { Faq } from "@/lib/types";
 
-export function FaqManager({ initialFaqs }: { initialFaqs: Faq[] }) {
+export function FaqManager({ initialFaqs, total }: { initialFaqs: Faq[]; total: number }) {
   const router = useRouter();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Faq | null>(null);
@@ -39,7 +39,7 @@ export function FaqManager({ initialFaqs }: { initialFaqs: Faq[] }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between">
-        <div className="text-sm text-muted-foreground">{initialFaqs.length} FAQ(s)</div>
+        <div className="text-sm text-muted-foreground">{total} FAQ(s)</div>
         <Button onClick={() => setCreating(true)}>
           <Plus />
           Add FAQ
@@ -49,7 +49,7 @@ export function FaqManager({ initialFaqs }: { initialFaqs: Faq[] }) {
       {initialFaqs.length === 0 ? (
         <Card>
           <CardContent className="py-10 text-center text-sm text-muted-foreground">
-            No FAQs yet.
+            {total === 0 ? "No FAQs yet." : "No FAQs on this page."}
           </CardContent>
         </Card>
       ) : (

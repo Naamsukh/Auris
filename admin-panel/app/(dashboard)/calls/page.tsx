@@ -2,8 +2,9 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 
 import { backendFetch } from "@/lib/backend";
-import type { Call } from "@/lib/types";
+import type { Call, Page as PageData } from "@/lib/types";
 import { PageHeader } from "@/components/page-header";
+import { Pagination } from "@/components/pagination";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
@@ -17,9 +18,24 @@ import {
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 
-async function getCalls(): Promise<Call[]> {
-  const res = await backendFetch("/calls");
-  if (!res.ok) return [];
+const PAGE_SIZE = 15;
+
+async function getCalls(params: {
+  page: number;
+  provider: string;
+  direction: string;
+  q: string;
+}): Promise<PageData<Call>> {
+  const qs = new URLSearchParams({
+    page: String(params.page),
+    page_size: String(PAGE_SIZE),
+  });
+  if (params.provider !== "all") qs.set("provider", params.provider);
+  if (params.direction !== "all") qs.set("direction", params.direction);
+  if (params.q) qs.set("q", params.q);
+
+  const res = await backendFetch(`/calls?${qs.toString()}`);
+  if (!res.ok) return { items: [], total: 0, page: params.page, page_size: PAGE_SIZE };
   return res.json();
 }
 
@@ -37,23 +53,10 @@ export default async function CallsPage(props: PageProps<"/calls">) {
   const searchParams = await props.searchParams;
   const provider = typeof searchParams.provider === "string" ? searchParams.provider : "all";
   const direction = typeof searchParams.direction === "string" ? searchParams.direction : "all";
-  const q = typeof searchParams.q === "string" ? searchParams.q.trim().toLowerCase() : "";
+  const q = typeof searchParams.q === "string" ? searchParams.q.trim() : "";
+  const page = Math.max(1, Number(searchParams.page) || 1);
 
-  const allCalls = await getCalls();
-  const calls = allCalls.filter((c) => {
-    if (provider !== "all" && c.provider !== provider) return false;
-    if (direction !== "all" && c.direction !== direction) return false;
-    if (
-      q &&
-      !(
-        c.phone_number?.toLowerCase().includes(q) ||
-        c.call_sid.toLowerCase().includes(q) ||
-        c.call_id?.toLowerCase().includes(q)
-      )
-    )
-      return false;
-    return true;
-  });
+  const data = await getCalls({ page, provider, direction, q });
 
   return (
     <div className="flex flex-col gap-6">
@@ -100,7 +103,7 @@ export default async function CallsPage(props: PageProps<"/calls">) {
 
       <Card>
         <CardContent className="px-0">
-          {calls.length === 0 ? (
+          {data.items.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">No calls found.</div>
           ) : (
             <Table>
@@ -117,7 +120,7 @@ export default async function CallsPage(props: PageProps<"/calls">) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {calls.map((call) => (
+                {data.items.map((call) => (
                   <TableRow key={call.id}>
                     <TableCell className="whitespace-nowrap">{formatTs(call.started_at)}</TableCell>
                     <TableCell>
@@ -142,6 +145,14 @@ export default async function CallsPage(props: PageProps<"/calls">) {
           )}
         </CardContent>
       </Card>
+
+      <Pagination
+        page={data.page}
+        pageSize={data.page_size}
+        total={data.total}
+        basePath="/calls"
+        searchParams={{ provider, direction, q }}
+      />
     </div>
   );
 }

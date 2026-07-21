@@ -1,6 +1,13 @@
 // Mirrors backend/app/schemas/*.py — kept as plain interfaces (no validation)
 // since the backend is the single source of truth for these shapes.
 
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
 export interface AdminStats {
   total_calls: number;
   total_bookings: number;
