@@ -8,3 +8,12 @@ data/
 .pytest_cache/
 *.md
 !README.md
+
+# admin-panel (Node/Next.js) — the Dockerfile does its own `npm ci` and
+# `npm run build` inside the container; shipping the host's node_modules/.next
+# in the build context is wasteful and, worse, COPY admin-panel ./ would
+# overwrite the container's Linux node_modules with the host's (e.g. macOS)
+# native binaries.
+admin-panel/node_modules/
+admin-panel/.next/
+admin-panel/.env.local

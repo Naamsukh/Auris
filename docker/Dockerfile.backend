@@ -1,12 +1,35 @@
-FROM python:3.12-slim
+# Multi-stage: `uv sync` runs in a builder stage so its ~700MB wheel/build
+# cache (/root/.cache/uv) and the uv binary itself never reach the runtime
+# image — only the finished .venv is copied over.
+
+FROM python:3.12-slim AS builder
+
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1
+
+# ca-certificates for HTTPS package downloads during `uv sync`.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+# --locked fails the build instead of silently re-resolving if uv.lock drifts
+# from pyproject.toml. --no-dev skips ruff/pytest; the streamlit UI extra
+# isn't synced either.
+RUN uv sync --locked --no-install-project --no-dev
+
+FROM python:3.12-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    UV_LINK_MODE=copy \
-    UV_COMPILE_BYTECODE=1
+    PATH="/app/.venv/bin:$PATH"
 
-# Runtime-only OS deps: curl for the container healthcheck, ca-certificates for
-# outbound TLS. Deliberately NOT installed:
+# Runtime-only OS deps: curl for the container healthcheck, ca-certificates
+# for outbound TLS. Deliberately NOT installed:
 #   - build-essential: every Python dep (torch, soxr, asyncpg, pydantic-core, …)
 #     ships prebuilt manylinux wheels, so no compiler is needed.
 #   - ffmpeg: pipecat resamples audio via the `soxr` wheel, not PyAV/ffmpeg.
@@ -15,17 +38,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
-
 WORKDIR /app
 
-COPY pyproject.toml ./
-# --no-dev skips ruff/pytest; optional extras (streamlit UI) aren't synced either.
-RUN uv sync --no-install-project --no-dev
-
+COPY --from=builder /app/.venv ./.venv
 COPY backend ./backend
 COPY .env.example ./.env.example
 
 EXPOSE 8000
 
-CMD ["uv", "run", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/backend"]
+CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/backend"]

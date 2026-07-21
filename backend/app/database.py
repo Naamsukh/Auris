@@ -39,6 +39,11 @@ async def init_db() -> None:
                 "ON faqs USING hnsw (embedding vector_cosine_ops)"
             )
         )
+        # create_all only builds indexes for brand-new tables; `calls` already
+        # existed when call_id was added via _LATE_COLUMNS, so index it here too.
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_calls_call_id ON calls (call_id)")
+        )
 
 
 # Columns added after a table's first deploy. `create_all` only creates missing
@@ -47,6 +52,7 @@ async def init_db() -> None:
 # inspector guard makes re-runs a no-op.
 _LATE_COLUMNS: dict[str, dict[str, str]] = {
     "bookings": {"caller_context": "TEXT"},
+    "calls": {"call_id": "VARCHAR(16)", "full_transcript": "TEXT"},
 }
 
 

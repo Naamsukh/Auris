@@ -81,13 +81,14 @@ async def run_voice_pipeline(
     """
     call_id = uuid.uuid4().hex[:8]
     with logger.contextualize(call_id=call_id):
-        await _run_voice_pipeline(websocket, provider, personality_key)
+        await _run_voice_pipeline(websocket, provider, personality_key, call_id)
 
 
 async def _run_voice_pipeline(
     websocket: WebSocket,
     provider: Literal["twilio", "telnyx"],
     personality_key: str | None,
+    call_id: str,
 ) -> None:
     """Build and run the Pipecat pipeline for a single call.
 
@@ -156,7 +157,7 @@ async def _run_voice_pipeline(
         "Call identified | provider={} | direction={} | call_sid={} | peer={}",
         provider, direction, call_sid, caller_number,
     )
-    await record_call_start(call_sid, provider, direction, caller_number)
+    await record_call_start(call_sid, call_id, provider, direction, caller_number)
 
     # -------------------------------------------------------------------------
     # Transport

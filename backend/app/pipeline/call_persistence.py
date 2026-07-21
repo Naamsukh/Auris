@@ -18,7 +18,7 @@ async def record_transcript(call_sid: str, role: str, text: str, caller: str | N
 
 
 async def record_call_start(
-    call_sid: str, provider: str, direction: str, phone_number: str | None
+    call_sid: str, call_id: str, provider: str, direction: str, phone_number: str | None
 ) -> None:
     """Insert a `calls` row at the start of a call. Best-effort — never stops the call."""
     try:
@@ -26,6 +26,7 @@ async def record_call_start(
             s.add(
                 Call(
                     call_sid=call_sid,
+                    call_id=call_id,
                     provider=provider,
                     direction=direction,
                     phone_number=phone_number,
@@ -38,7 +39,8 @@ async def record_call_start(
 
 async def finalize_call(call_sid: str, context_text: str) -> None:
     """Write the context snapshot to this call's booking(s) and `calls` row,
-    stamp the end time, and record the booking count."""
+    stamp the end time, record the booking count, and render the full
+    turn-by-turn transcript from `call_transcripts` onto the `calls` row."""
     if not call_sid or call_sid == "unknown":
         return
 
@@ -60,6 +62,15 @@ async def finalize_call(call_sid: str, context_text: str) -> None:
                 "Saved caller_context to {} booking(s) | call_sid={}", booked.rowcount, call_sid
             )
 
+        turns = (
+            await s.execute(
+                select(CallTranscript)
+                .where(CallTranscript.call_sid == call_sid)
+                .order_by(CallTranscript.ts)
+            )
+        ).scalars().all()
+        full_transcript = "\n".join(f"{t.role}: {t.text}" for t in turns)
+
         await s.execute(
             update(Call)
             .where(Call.call_sid == call_sid)
@@ -67,6 +78,7 @@ async def finalize_call(call_sid: str, context_text: str) -> None:
                 ended_at=datetime.now(UTC),
                 booking_count=booking_count,
                 caller_context=context_text or None,
+                full_transcript=full_transcript or None,
             )
         )
         await s.commit()
