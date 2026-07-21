@@ -7,7 +7,9 @@ import { Plus, RefreshCw, Send, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { ChatMessage, ChatSessionDetail, ChatSessionListItem, ChatTurn } from "@/lib/types";
+import type { ChatMessage, ChatSessionDetail, ChatSessionListItem } from "@/lib/types";
+
+type DisplayMessage = ChatMessage & { streaming?: boolean };
 
 function formatTs(iso: string): string {
   try {
@@ -22,10 +24,43 @@ function formatTs(iso: string): string {
   }
 }
 
+/** Parses a Server-Sent Events response body, dispatching each frame's JSON
+ * payload to the handler registered for its event name as it arrives — the
+ * frames stream in incrementally, they aren't buffered until the response ends. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- each handler narrows its own event's payload shape
+async function consumeSSE(response: Response, handlers: Record<string, (data: any) => void>) {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sep: number;
+    while ((sep = buffer.indexOf("\n\n")) !== -1) {
+      const frame = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      let event = "message";
+      let data = "";
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      try {
+        handlers[event]?.(JSON.parse(data));
+      } catch {
+        // malformed frame — skip rather than crash the stream
+      }
+    }
+  }
+}
+
 export function ChatConsole() {
   const [sessions, setSessions] = useState<ChatSessionListItem[]>([]);
   const [current, setCurrent] = useState<ChatSessionDetail["session"] | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [loadingSessions, setLoadingSessions] = useState(true);
@@ -83,21 +118,78 @@ export function ChatConsole() {
     e.preventDefault();
     if (!current || !input.trim() || sending) return;
     const content = input.trim();
+    const sessionId = current.id;
     setInput("");
     setSending(true);
+
+    // Optimistic bubbles: the user message renders instantly (no network
+    // wait), and an empty streaming assistant bubble shows a typing
+    // indicator until the first token arrives.
+    const tempUserId = -Date.now();
+    const tempAssistantId = tempUserId - 1;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: tempUserId,
+        session_id: sessionId,
+        role: "user",
+        content,
+        tool_call: null,
+        tool_result: null,
+        latency_ms: null,
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: tempAssistantId,
+        session_id: sessionId,
+        role: "assistant",
+        content: "",
+        tool_call: null,
+        tool_result: null,
+        latency_ms: null,
+        created_at: new Date().toISOString(),
+        streaming: true,
+      },
+    ]);
+
     try {
-      const res = await fetch(`/api/chat/sessions/${current.id}/messages`, {
+      const res = await fetch(`/api/chat/sessions/${sessionId}/messages/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content }),
       });
-      if (!res.ok) {
+      if (!res.ok || !res.body) {
         toast.error("Failed to send message");
+        setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId && m.id !== tempUserId));
         return;
       }
-      const turn: ChatTurn = await res.json();
-      setMessages((prev) => [...prev, turn.user_message, turn.assistant_message]);
-      fetchSessions();
+
+      await consumeSSE(res, {
+        user_message: (data: ChatMessage) => {
+          setMessages((prev) => prev.map((m) => (m.id === tempUserId ? data : m)));
+        },
+        token: (data: { text: string }) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId ? { ...m, content: m.content + data.text } : m,
+            ),
+          );
+        },
+        done: (data: ChatMessage) => {
+          setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? data : m)));
+          fetchSessions();
+        },
+        error: (data: { message: string }) => {
+          toast.error(data.message || "Chat handler error");
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? { ...m, content: m.content || "Something went wrong.", streaming: false }
+                : m,
+            ),
+          );
+        },
+      });
     } finally {
       setSending(false);
     }
@@ -194,11 +286,22 @@ export function ChatConsole() {
   );
 }
 
-function MessageBubble({ message }: { message: ChatMessage }) {
+function TypingIndicator() {
+  return (
+    <span className="flex items-center gap-1 py-1">
+      <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.3s]" />
+      <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.15s]" />
+      <span className="size-1.5 animate-bounce rounded-full bg-current" />
+    </span>
+  );
+}
+
+function MessageBubble({ message }: { message: DisplayMessage }) {
   const isUser = message.role === "user";
   const toolName =
     (message.tool_call?.tool_calls as Array<{ function?: { name?: string } }> | undefined)?.[0]
       ?.function?.name ?? "tool";
+  const isTyping = message.streaming && message.content === "";
 
   return (
     <div className={cn("flex flex-col gap-1", isUser ? "items-end" : "items-start")}>
@@ -208,7 +311,16 @@ function MessageBubble({ message }: { message: ChatMessage }) {
           isUser ? "bg-primary text-primary-foreground" : "bg-muted",
         )}
       >
-        {message.content || <span className="italic opacity-70">(empty)</span>}
+        {isTyping ? (
+          <TypingIndicator />
+        ) : (
+          <>
+            {message.content}
+            {message.streaming && (
+              <span className="ml-0.5 inline-block h-3.5 w-[2px] translate-y-[2px] animate-pulse bg-current" />
+            )}
+          </>
+        )}
       </div>
       {message.latency_ms != null && (
         <span className="text-xs text-muted-foreground">

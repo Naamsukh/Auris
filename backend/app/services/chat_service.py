@@ -3,6 +3,11 @@
 Mirrors the voice pipeline's behavior over HTTP — FAQ retrieval (with
 booking-slot skip), context trim to last N turns, single Groq call with the
 `submit_booking` tool, follow-up call to summarize tool results.
+
+`post_user_message` is the original blocking, single-JSON-response turn
+handler. `stream_turn` is the SSE variant used by the admin panel's chat UI:
+it shares the same prep/persistence helpers but streams assistant tokens as
+they arrive from the LLM instead of waiting for the full reply.
 """
 
 from __future__ import annotations
@@ -10,8 +15,10 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -108,7 +115,7 @@ async def close_session(db: AsyncSession, session_id: int) -> ChatSession:
     return session
 
 
-# ---- per-turn handler -------------------------------------------------------
+# ---- shared turn prep / persistence -----------------------------------------
 
 
 def _last_assistant_was_booking_slot(messages: list[ChatMessage]) -> bool:
@@ -182,9 +189,12 @@ async def _execute_submit_booking(args: dict) -> dict:
     }
 
 
-async def post_user_message(
+async def _prepare_turn(
     db: AsyncSession, session_id: int, user_text: str
-) -> TurnResult:
+) -> tuple[ChatMessage, list[dict]]:
+    """Persist the user's message and build the full LLM message list
+    (system prompt + optional FAQ retrieval + trimmed history). Shared by the
+    blocking and streaming turn handlers so their prompts never drift apart."""
     session = await get_session(db, session_id)
     if session.closed_at is not None:
         raise SessionClosedError(f"session {session_id} is closed")
@@ -203,7 +213,6 @@ async def post_user_message(
 
     msgs: list[dict] = [{"role": "system", "content": _build_system_prompt()}]
 
-    # FAQ retrieval (skip on booking-slot turns).
     retrieval_used = False
     if _last_assistant_was_booking_slot(existing):
         logger.info("FAQ retrieval skipped (booking slot turn) | query=%r", user_text)
@@ -225,6 +234,36 @@ async def post_user_message(
         )
 
     msgs.extend(_trim_history(history_with_user))
+    return user_msg, msgs
+
+
+async def _persist_assistant_message(
+    db: AsyncSession,
+    session_id: int,
+    reply_text: str,
+    tool_call_json: str | None,
+    tool_result_json: str | None,
+    latency_ms: int,
+) -> ChatMessage:
+    assistant_msg = ChatMessage(
+        session_id=session_id,
+        role="assistant",
+        content=reply_text,
+        tool_call_json=tool_call_json,
+        tool_result_json=tool_result_json,
+        latency_ms=latency_ms,
+    )
+    db.add(assistant_msg)
+    await db.commit()
+    await db.refresh(assistant_msg)
+    return assistant_msg
+
+
+# ---- blocking turn handler (original /messages endpoint) -------------------
+
+
+async def post_user_message(db: AsyncSession, session_id: int, user_text: str) -> TurnResult:
+    user_msg, msgs = await _prepare_turn(db, session_id, user_text)
 
     t0 = time.perf_counter()
 
@@ -297,24 +336,159 @@ async def post_user_message(
             messages=follow_msgs,  # type: ignore[arg-type]
             temperature=0.3,
         )
-        reply_text = follow.choices[0].message.content or result.get(
-            "confirmation", "Done."
-        )
+        reply_text = follow.choices[0].message.content or result.get("confirmation", "Done.")
     else:
         reply_text = msg.content or ""
 
     latency_ms = int((time.perf_counter() - t0) * 1000)
 
-    assistant_msg = ChatMessage(
-        session_id=session_id,
-        role="assistant",
-        content=reply_text,
-        tool_call_json=tool_call_json,
-        tool_result_json=tool_result_json,
-        latency_ms=latency_ms,
+    assistant_msg = await _persist_assistant_message(
+        db, session_id, reply_text, tool_call_json, tool_result_json, latency_ms
     )
-    db.add(assistant_msg)
-    await db.commit()
-    await db.refresh(assistant_msg)
-
     return TurnResult(user_message=user_msg, assistant_message=assistant_msg)
+
+
+# ---- streaming turn handler (SSE /messages/stream endpoint) -----------------
+
+
+async def _stream_text_deltas(**kwargs: Any) -> AsyncIterator[str]:
+    """Stream a tools-free completion, yielding each content delta as it
+    arrives. Used for both the no-tool-call reply and the post-tool
+    follow-up reply, since neither ever carries a tool_call."""
+    stream = await create_chat_completion(**kwargs, stream=True)
+    async for chunk in stream:
+        delta = chunk.choices[0].delta
+        if delta.content:
+            yield delta.content
+
+
+async def stream_turn(db: AsyncSession, session_id: int, user_text: str) -> AsyncIterator[dict]:
+    """Async generator of SSE-ready events for one chat turn:
+
+    - {"event": "user_message", "data": {...}}   the persisted user row
+    - {"event": "token", "data": {"text": "..."}} one assistant content delta
+    - {"event": "done", "data": {...}}            the persisted assistant row
+    - {"event": "error", "data": {"message": "..."}}
+
+    Mirrors post_user_message's two-call (decide → optionally execute tool →
+    reply) shape, but streams tokens for whichever call actually produces the
+    user-facing text.
+    """
+    user_msg, msgs = await _prepare_turn(db, session_id, user_text)
+    yield {
+        "event": "user_message",
+        "data": {
+            "id": user_msg.id,
+            "session_id": user_msg.session_id,
+            "role": user_msg.role,
+            "content": user_msg.content,
+            "created_at": user_msg.created_at.isoformat(),
+        },
+    }
+
+    t0 = time.perf_counter()
+    tool_call_json: str | None = None
+    tool_result_json: str | None = None
+    reply_text = ""
+
+    try:
+        # First call decides tool-vs-text. Streamed so plain-text replies
+        # (the common case) render token-by-token with no extra round trip;
+        # tool-call deltas are buffered (there's no user-facing text yet).
+        stream = await create_chat_completion(
+            messages=msgs,  # type: ignore[arg-type]
+            tools=[SUBMIT_TOOL],  # type: ignore[arg-type]
+            tool_choice="auto",
+            temperature=0.3,
+            stream=True,
+        )
+        tool_calls_acc: dict[int, dict] = {}
+        first_content_seen = False
+        async for chunk in stream:
+            delta = chunk.choices[0].delta
+            if delta.tool_calls:
+                for tc in delta.tool_calls:
+                    slot = tool_calls_acc.setdefault(
+                        tc.index, {"id": None, "name": None, "arguments": ""}
+                    )
+                    if tc.id:
+                        slot["id"] = tc.id
+                    if tc.function and tc.function.name:
+                        slot["name"] = tc.function.name
+                    if tc.function and tc.function.arguments:
+                        slot["arguments"] += tc.function.arguments
+            elif delta.content:
+                first_content_seen = True
+                reply_text += delta.content
+                yield {"event": "token", "data": {"text": delta.content}}
+
+        if tool_calls_acc and not first_content_seen:
+            call = tool_calls_acc[min(tool_calls_acc)]
+            tool_call_json = json.dumps(
+                {
+                    "tool_calls": [
+                        {
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {"name": call["name"], "arguments": call["arguments"]},
+                        }
+                    ]
+                }
+            )
+
+            result: dict
+            try:
+                if call["name"] != "submit_booking":
+                    result = {"error": f"unknown tool {call['name']}"}
+                else:
+                    args = json.loads(call["arguments"])
+                    result = await _execute_submit_booking(args)
+            except (KeyError, ValueError, json.JSONDecodeError) as e:
+                logger.warning("submit_booking failed: %s", e)
+                result = {"error": "failed to parse booking arguments"}
+
+            tool_result_json = json.dumps({"tool_call_id": call["id"], "result": result})
+
+            follow_msgs = msgs + [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {"name": call["name"], "arguments": call["arguments"]},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)},
+            ]
+            async for delta_text in _stream_text_deltas(messages=follow_msgs, temperature=0.3):
+                reply_text += delta_text
+                yield {"event": "token", "data": {"text": delta_text}}
+
+            if not reply_text.strip():
+                reply_text = result.get("confirmation", "Done.")
+                yield {"event": "token", "data": {"text": reply_text}}
+    except Exception as e:  # noqa: BLE001
+        logger.exception("stream_turn failed")
+        yield {"event": "error", "data": {"message": str(e)}}
+        return
+
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+    assistant_msg = await _persist_assistant_message(
+        db, session_id, reply_text, tool_call_json, tool_result_json, latency_ms
+    )
+    yield {
+        "event": "done",
+        "data": {
+            "id": assistant_msg.id,
+            "session_id": assistant_msg.session_id,
+            "role": assistant_msg.role,
+            "content": assistant_msg.content,
+            "tool_call": json.loads(tool_call_json) if tool_call_json else None,
+            "tool_result": json.loads(tool_result_json) if tool_result_json else None,
+            "latency_ms": assistant_msg.latency_ms,
+            "created_at": assistant_msg.created_at.isoformat(),
+        },
+    }

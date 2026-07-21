@@ -22,10 +22,25 @@ async function proxy(request: NextRequest, path: string[]) {
     return new NextResponse(null, { status: res.status });
   }
 
+  const contentType = res.headers.get("Content-Type") ?? "application/json";
+  // SSE (chat streaming) must be piped through live — buffering into a
+  // string via .text() would wait for the whole backend stream to finish
+  // before the browser ever sees a byte, defeating the point of streaming.
+  if (contentType.includes("text/event-stream")) {
+    return new NextResponse(res.body, {
+      status: res.status,
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      },
+    });
+  }
+
   const text = await res.text();
   return new NextResponse(text, {
     status: res.status,
-    headers: { "Content-Type": res.headers.get("Content-Type") ?? "application/json" },
+    headers: { "Content-Type": contentType },
   });
 }
 

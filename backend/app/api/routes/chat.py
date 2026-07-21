@@ -5,6 +5,7 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -138,6 +139,42 @@ async def post_message(
     return TurnResponse(
         user_message=MessageOut.from_model(result.user_message),
         assistant_message=MessageOut.from_model(result.assistant_message),
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/messages/stream",
+    summary="Post a user message and stream the assistant reply as Server-Sent Events",
+    description=(
+        "SSE stream of events: 'user_message' (the persisted user row), 'token' "
+        "(one assistant content delta, in order), 'done' (the persisted assistant "
+        "row, same shape as TurnResponse.assistant_message), or 'error'."
+    ),
+)
+async def post_message_stream(
+    session_id: int,
+    body: PostMessageBody,
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    async def event_source():
+        try:
+            async for event in chat_service.stream_turn(db, session_id, body.content):
+                yield f"event: {event['event']}\ndata: {json.dumps(event['data'])}\n\n"
+        except (chat_service.SessionNotFoundError, chat_service.SessionClosedError) as e:
+            yield f"event: error\ndata: {json.dumps({'message': str(e)})}\n\n"
+        except Exception:
+            logger.exception("chat stream handler error")
+            yield f"event: error\ndata: {json.dumps({'message': 'chat handler error'})}\n\n"
+
+    return StreamingResponse(
+        event_source(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            # Disables response buffering on nginx-fronted deployments so
+            # tokens flush to the client as they're generated.
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
