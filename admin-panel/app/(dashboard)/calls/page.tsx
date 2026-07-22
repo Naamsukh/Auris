@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 
-const PAGE_SIZE = 15;
+const PAGE_SIZE = 10;
 
 async function getCalls(params: {
   page: number;
