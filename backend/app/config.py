@@ -12,7 +12,17 @@ class Settings(BaseSettings):
 
     admin_api_key: str = "change-me"
 
-    database_url: str = "postgresql+asyncpg://auris:auris@localhost:5432/auris"
+    # Three database roles, one database:
+    #   database_url            — the app's own role (`auris_app`). Non-owner, so
+    #                             row-level security policies actually apply to it.
+    #   operator_database_url   — `auris_operator`, for the cross-tenant lookups the
+    #                             app can't do as a tenant (OAuth install, routing an
+    #                             inbound number to its property, token refresh).
+    #                             Falls back to database_url when unset.
+    #   migrations_database_url — the table owner (`auris`), used only by Alembic.
+    database_url: str = "postgresql+asyncpg://auris_app:auris_app@localhost:5432/auris"
+    operator_database_url: str = ""
+    migrations_database_url: str = ""
 
     # Active LLM provider. Both Groq and Cerebras expose an OpenAI-compatible
     # chat-completions API, so call sites stay provider-agnostic via the

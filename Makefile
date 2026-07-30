@@ -1,7 +1,8 @@
 .DEFAULT_GOAL := help
 COMPOSE := docker compose -f docker/docker-compose.yml
 
-.PHONY: help install sync backend fmt lint check \
+.PHONY: help install sync backend fmt lint check test \
+        migrate migration \
         up up-build down restart logs ps shell-backend \
         ngrok db-reset clean
 
@@ -26,6 +27,16 @@ lint:  ## ruff check (with --fix)
 check:  ## ruff check + import smoke-test
 	uv run ruff check backend
 	uv run python -c "from backend.app.main import app; import backend.app.pipeline.voice_pipeline; print('imports ok')"
+
+test:  ## pytest (needs Postgres: docker compose up -d db)
+	uv run pytest
+
+# ----- Migrations -----
+migrate:  ## alembic upgrade head
+	uv run alembic upgrade head
+
+migration:  ## Autogenerate a revision: make migration m="add widgets"
+	uv run alembic revision --autogenerate -m "$(m)"
 
 # ----- Docker -----
 up:  ## docker compose up (detached)
@@ -53,8 +64,9 @@ shell-backend:  ## Exec into the backend container
 ngrok:  ## Start ngrok tunnel to localhost:8000 (set TWILIO_WEBSOCKET_URL from the wss URL)
 	ngrok http 8000
 
-db-reset:  ## Delete the local SQLite file (next start recreates schema)
-	rm -f data/auris.db data/auris.db-journal
+db-reset:  ## Destroy the Postgres volume (next `up` re-runs initdb + migrations)
+	$(COMPOSE) rm -sfv db
+	docker volume rm -f auris_auris-pgdata
 
 clean:  ## Remove .venv and tool caches
 	rm -rf .venv .ruff_cache .pytest_cache __pycache__

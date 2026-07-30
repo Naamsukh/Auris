@@ -7,8 +7,7 @@ from loguru import logger
 
 from .api.routes import bookings, calls, chat, faqs, health, outbound, telnyx, twilio
 from .config import get_settings
-from .database import init_db
-from .services.faq_seed import seed_faqs_if_needed
+from .database import assert_app_role
 
 # Route loguru writes through a background thread so log I/O can't stall the
 # voice pipeline's audio/LLM hot path. Default sink writes stderr synchronously.
@@ -33,14 +32,9 @@ logger.add(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await init_db()
-    # Bootstrap FAQ retrieval on an empty DB. Logged to stderr (docker logs) so
-    # it's monitorable; failures (e.g. OpenAI hiccup) are logged but never block
-    # startup — the app still serves, retrieval just stays empty until re-seeded.
-    try:
-        await seed_faqs_if_needed()
-    except Exception:
-        logger.exception("FAQ auto-seed failed — retrieval degraded until seeded")
+    # Schema is Alembic's job (`alembic upgrade head`), not the app's. All the app
+    # checks at boot is that it connects as a role row-level security applies to.
+    await assert_app_role()
     yield
 
 
