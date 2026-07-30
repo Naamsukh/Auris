@@ -6,12 +6,12 @@ from ...database import get_db
 from ...models import FAQ, Booking, Call
 from ...personalities import PERSONALITIES
 from ...schemas import AdminStatsOut, OutboundCallRequest, PersonalityOut
-from ...security import require_admin_key
+from ...security import require_operator_key
 from ...services.faq_retrieval import get_faq_retrieval_service
 from ...services.telnyx_service import place_outbound_call as place_telnyx_call
 from ...services.twilio_service import place_outbound_call as place_twilio_call
 
-router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
+router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_operator_key)])
 
 
 @router.get(

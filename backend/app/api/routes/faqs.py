@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...database import get_db
 from ...models import FAQ
 from ...schemas import FAQCreate, FAQOut, FAQUpdate, Page
-from ...security import require_admin_key
+from ...security import require_operator_key
 from ...services.embeddings import embed_text
 
 router = APIRouter(prefix="/faqs", tags=["faqs"])
@@ -45,7 +45,7 @@ async def get_faq(faq_id: int, db: AsyncSession = Depends(get_db)) -> FAQ:
     "",
     response_model=FAQOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_admin_key)],
+    dependencies=[Depends(require_operator_key)],
     summary="Create FAQ and embed for pgvector retrieval",
 )
 async def create_faq(payload: FAQCreate, db: AsyncSession = Depends(get_db)) -> FAQ:
@@ -66,7 +66,7 @@ async def create_faq(payload: FAQCreate, db: AsyncSession = Depends(get_db)) -> 
 @router.put(
     "/{faq_id}",
     response_model=FAQOut,
-    dependencies=[Depends(require_admin_key)],
+    dependencies=[Depends(require_operator_key)],
     summary="Update FAQ and re-embed for pgvector retrieval",
 )
 async def update_faq(
@@ -94,7 +94,7 @@ async def update_faq(
 @router.delete(
     "/{faq_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_admin_key)],
+    dependencies=[Depends(require_operator_key)],
     summary="Delete FAQ",
 )
 async def delete_faq(faq_id: int, db: AsyncSession = Depends(get_db)) -> None:

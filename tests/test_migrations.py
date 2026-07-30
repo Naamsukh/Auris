@@ -51,12 +51,22 @@ async def test_no_hnsw_index_on_faqs(owner_engine):
     assert not any("hnsw" in name for name in indexes)
 
 
-async def test_app_role_can_read_and_write(app_engine):
+async def test_app_role_can_read_and_write(app_engine, make_tenant):
+    tenant_id, property_id = await make_tenant()
+
     async with app_engine.begin() as conn:
         faq_id = (
             await conn.execute(
-                text("INSERT INTO faqs (question, answer) VALUES (:q, :a) RETURNING id"),
-                {"q": "Is check-in flexible?", "a": "Early check-in depends on availability."},
+                text(
+                    "INSERT INTO faqs (tenant_id, property_id, question, answer) "
+                    "VALUES (:t, :p, :q, :a) RETURNING id"
+                ),
+                {
+                    "t": tenant_id,
+                    "p": property_id,
+                    "q": "Is check-in flexible?",
+                    "a": "Early check-in depends on availability.",
+                },
             )
         ).scalar_one()
 
@@ -82,21 +92,29 @@ async def test_app_role_is_not_superuser_or_bypassrls(app_engine):
     async with app_engine.connect() as conn:
         unconstrained = (
             await conn.execute(
-                text(
-                    "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
-                )
+                text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")
             )
         ).scalar_one()
     assert unconstrained is False
 
 
-async def test_operator_role_can_read_and_write(operator_engine):
+async def test_operator_role_can_read_and_write(operator_engine, make_tenant):
     """The operator role exists and has DML, so cross-tenant paths work later."""
+    tenant_id, property_id = await make_tenant()
+
     async with operator_engine.begin() as conn:
         faq_id = (
             await conn.execute(
-                text("INSERT INTO faqs (question, answer) VALUES (:q, :a) RETURNING id"),
-                {"q": "Do you have parking?", "a": "Yes, on-site."},
+                text(
+                    "INSERT INTO faqs (tenant_id, property_id, question, answer) "
+                    "VALUES (:t, :p, :q, :a) RETURNING id"
+                ),
+                {
+                    "t": tenant_id,
+                    "p": property_id,
+                    "q": "Do you have parking?",
+                    "a": "Yes, on-site.",
+                },
             )
         ).scalar_one()
         await conn.execute(text("DELETE FROM faqs WHERE id = :id"), {"id": faq_id})

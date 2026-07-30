@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...database import get_db
 from ...models import Call, CallTranscript
 from ...schemas import CallOut, CallTranscriptOut, Page
-from ...security import require_admin_key
+from ...security import require_operator_key
 
 router = APIRouter(prefix="/calls", tags=["calls"])
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/calls", tags=["calls"])
 @router.get(
     "",
     response_model=Page[CallOut],
-    dependencies=[Depends(require_admin_key)],
+    dependencies=[Depends(require_operator_key)],
     summary="List calls (paginated, filterable)",
 )
 async def list_calls(
@@ -58,7 +58,7 @@ async def list_calls(
 @router.get(
     "/{id}",
     response_model=CallOut,
-    dependencies=[Depends(require_admin_key)],
+    dependencies=[Depends(require_operator_key)],
     summary="Get one call",
 )
 async def get_call(id: int, db: AsyncSession = Depends(get_db)) -> Call:  # noqa: A002
@@ -71,7 +71,7 @@ async def get_call(id: int, db: AsyncSession = Depends(get_db)) -> Call:  # noqa
 @router.get(
     "/{id}/transcript",
     response_model=list[CallTranscriptOut],
-    dependencies=[Depends(require_admin_key)],
+    dependencies=[Depends(require_operator_key)],
     summary="Get a call's turn-by-turn transcript",
 )
 async def get_call_transcript(

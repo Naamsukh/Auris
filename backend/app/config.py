@@ -10,7 +10,10 @@ class Settings(BaseSettings):
     app_env: Literal["local", "dev", "prod"] = "local"
     app_port: int = 8000
 
-    admin_api_key: str = "change-me"
+    # Guards the operator endpoints (our own cross-tenant tooling). Empty by
+    # default so a deployment that forgets to set it rejects every request rather
+    # than accepting a well-known one.
+    operator_api_key: str = ""
 
     # Three database roles, one database:
     #   database_url            — the app's own role (`auris_app`). Non-owner, so

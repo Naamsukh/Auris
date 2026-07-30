@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...database import get_db
 from ...models import Booking
 from ...schemas import BookingOut, Page
-from ...security import require_admin_key
+from ...security import require_operator_key
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/bookings", tags=["bookings"])
 @router.get(
     "",
     response_model=Page[BookingOut],
-    dependencies=[Depends(require_admin_key)],
+    dependencies=[Depends(require_operator_key)],
     summary="List bookings (paginated)",
 )
 async def list_bookings(

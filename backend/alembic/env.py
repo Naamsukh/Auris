@@ -20,6 +20,7 @@ from backend.app.models import (  # noqa: F401  register every mapper for autoge
     call,
     chat,
     faq,
+    tenant,
     transcript,
 )
 

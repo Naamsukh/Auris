@@ -123,3 +123,43 @@ async def owner_engine(scratch_database):
     engine = create_async_engine(OWNER_URL, future=True)
     yield engine
     await engine.dispose()
+
+
+@pytest.fixture
+async def make_tenant(owner_engine):
+    """Create a tenant with one property, returning (tenant_id, property_id).
+
+    Seeded as the owner so the fixture works before and after row-level security
+    lands, and so tests can then exercise the app role against known-good data.
+    """
+    import uuid as _uuid
+
+    from sqlalchemy import text
+
+    async def _make(*, phone_number: str | None = None, name: str = "Test Hotel"):
+        tenant_id = _uuid.uuid4()
+        property_id = _uuid.uuid4()
+        async with owner_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO tenants (id, apaleo_account_code, name) VALUES (:id, :code, :name)"
+                ),
+                {"id": tenant_id, "code": _uuid.uuid4().hex[:10].upper(), "name": name},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO properties "
+                    "(id, tenant_id, apaleo_property_id, name, phone_number) "
+                    "VALUES (:id, :tenant_id, :apaleo_id, :name, :phone)"
+                ),
+                {
+                    "id": property_id,
+                    "tenant_id": tenant_id,
+                    "apaleo_id": _uuid.uuid4().hex[:8].upper(),
+                    "name": name,
+                    "phone": phone_number,
+                },
+            )
+        return tenant_id, property_id
+
+    return _make

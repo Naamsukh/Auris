@@ -1,6 +1,8 @@
+import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database import Base
@@ -15,8 +17,18 @@ class Call(Base):
     """
 
     __tablename__ = "calls"
+    __table_args__ = (Index("ix_calls_tenant_property", "tenant_id", "property_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    property_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("properties.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     # Provider call id when available, otherwise a generated UUID. Shared with
     # call_transcripts.call_sid and bookings.call_sid so a call ties together.
     call_sid: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
