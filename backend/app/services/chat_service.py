@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from ..agents.booking_agent import SUBMIT_TOOL, persist_booking
 from ..agents.llm_client import create_chat_completion
 from ..agents.prompts import CHAT_SYSTEM
 from ..models import ChatMessage, ChatSession
+from ..models.tenant import Property
 from .faq_retrieval import get_faq_retrieval_service
 
 logger = logging.getLogger(__name__)
@@ -69,19 +71,22 @@ class SessionNotFoundError(Exception):
 # ---- session CRUD -----------------------------------------------------------
 
 
-async def create_session(db: AsyncSession) -> ChatSession:
-    session = ChatSession()
+async def create_session(db: AsyncSession, prop: Property) -> ChatSession:
+    session = ChatSession(tenant_id=prop.tenant_id, property_id=prop.id)
     db.add(session)
     await db.commit()
     await db.refresh(session)
     return session
 
 
-async def list_sessions(db: AsyncSession, limit: int = 50) -> list[tuple[ChatSession, int]]:
-    """Return (session, message_count) pairs, newest first."""
+async def list_sessions(
+    db: AsyncSession, prop: Property, limit: int = 50
+) -> list[tuple[ChatSession, int]]:
+    """Return (session, message_count) pairs for this hotel, newest first."""
     stmt = (
         select(ChatSession, func.count(ChatMessage.id))
         .outerjoin(ChatMessage, ChatMessage.session_id == ChatSession.id)
+        .where(ChatSession.tenant_id == prop.tenant_id, ChatSession.property_id == prop.id)
         .group_by(ChatSession.id)
         .order_by(ChatSession.created_at.desc())
         .limit(limit)
@@ -90,24 +95,37 @@ async def list_sessions(db: AsyncSession, limit: int = 50) -> list[tuple[ChatSes
     return [(s, int(c or 0)) for s, c in rows]
 
 
-async def get_session(db: AsyncSession, session_id: int) -> ChatSession:
-    session = await db.get(ChatSession, session_id)
+async def get_session(db: AsyncSession, session_id: int, prop: Property) -> ChatSession:
+    """Load a chat session owned by this hotel.
+
+    A filtered select rather than `db.get`: a primary-key lookup ignores scoping,
+    so another tenant's conversation would come back as if it were ours.
+    """
+    session = (
+        await db.execute(
+            select(ChatSession).where(
+                ChatSession.id == session_id,
+                ChatSession.tenant_id == prop.tenant_id,
+                ChatSession.property_id == prop.id,
+            )
+        )
+    ).scalar_one_or_none()
     if session is None:
         raise SessionNotFoundError(f"session {session_id} not found")
     return session
 
 
-async def get_messages(db: AsyncSession, session_id: int) -> list[ChatMessage]:
+async def get_messages(db: AsyncSession, session_id: int, prop: Property) -> list[ChatMessage]:
     stmt = (
         select(ChatMessage)
-        .where(ChatMessage.session_id == session_id)
+        .where(ChatMessage.session_id == session_id, ChatMessage.tenant_id == prop.tenant_id)
         .order_by(ChatMessage.id.asc())
     )
     return list((await db.execute(stmt)).scalars().all())
 
 
-async def close_session(db: AsyncSession, session_id: int) -> ChatSession:
-    session = await get_session(db, session_id)
+async def close_session(db: AsyncSession, session_id: int, prop: Property) -> ChatSession:
+    session = await get_session(db, session_id, prop)
     if session.closed_at is None:
         session.closed_at = datetime.now(UTC)
         await db.commit()
@@ -170,7 +188,7 @@ def _trim_history(messages: list[ChatMessage]) -> list[dict]:
     return out
 
 
-async def _execute_submit_booking(args: dict) -> dict:
+async def _execute_submit_booking(args: dict, prop: Property) -> dict:
     requested_dt = datetime.fromisoformat(args["datetime_iso"])
     if requested_dt.tzinfo is None:
         requested_dt = requested_dt.replace(tzinfo=UTC)
@@ -178,6 +196,8 @@ async def _execute_submit_booking(args: dict) -> dict:
         args["name"],
         requested_dt,
         args["reason"],
+        tenant_id=prop.tenant_id,
+        property_id=prop.id,
     )
     return {
         "ok": True,
@@ -190,19 +210,21 @@ async def _execute_submit_booking(args: dict) -> dict:
 
 
 async def _prepare_turn(
-    db: AsyncSession, session_id: int, user_text: str
+    db: AsyncSession, session_id: int, user_text: str, prop: Property
 ) -> tuple[ChatMessage, list[dict]]:
     """Persist the user's message and build the full LLM message list
     (system prompt + optional FAQ retrieval + trimmed history). Shared by the
     blocking and streaming turn handlers so their prompts never drift apart."""
-    session = await get_session(db, session_id)
+    session = await get_session(db, session_id, prop)
     if session.closed_at is not None:
         raise SessionClosedError(f"session {session_id} is closed")
 
     user_text = user_text.strip()
-    existing = await get_messages(db, session_id)
+    existing = await get_messages(db, session_id, prop)
 
-    user_msg = ChatMessage(session_id=session_id, role="user", content=user_text)
+    user_msg = ChatMessage(
+        tenant_id=prop.tenant_id, session_id=session_id, role="user", content=user_text
+    )
     db.add(user_msg)
     if not existing and not session.title:
         session.title = user_text[:120]
@@ -218,7 +240,9 @@ async def _prepare_turn(
         logger.info("FAQ retrieval skipped (booking slot turn) | query=%r", user_text)
     else:
         try:
-            snippets = await get_faq_retrieval_service().query(user_text, top_k=5)
+            snippets = await get_faq_retrieval_service().query(
+                user_text, tenant_id=prop.tenant_id, property_id=prop.id, top_k=5
+            )
         except Exception as e:  # noqa: BLE001
             logger.warning("FAQ retrieval query failed: %s", e)
             snippets = []
@@ -240,12 +264,14 @@ async def _prepare_turn(
 async def _persist_assistant_message(
     db: AsyncSession,
     session_id: int,
+    tenant_id: uuid.UUID,
     reply_text: str,
     tool_call_json: str | None,
     tool_result_json: str | None,
     latency_ms: int,
 ) -> ChatMessage:
     assistant_msg = ChatMessage(
+        tenant_id=tenant_id,
         session_id=session_id,
         role="assistant",
         content=reply_text,
@@ -262,8 +288,10 @@ async def _persist_assistant_message(
 # ---- blocking turn handler (original /messages endpoint) -------------------
 
 
-async def post_user_message(db: AsyncSession, session_id: int, user_text: str) -> TurnResult:
-    user_msg, msgs = await _prepare_turn(db, session_id, user_text)
+async def post_user_message(
+    db: AsyncSession, session_id: int, user_text: str, prop: Property
+) -> TurnResult:
+    user_msg, msgs = await _prepare_turn(db, session_id, user_text, prop)
 
     t0 = time.perf_counter()
 
@@ -302,7 +330,7 @@ async def post_user_message(db: AsyncSession, session_id: int, user_text: str) -
                 result = {"error": f"unknown tool {call.function.name}"}
             else:
                 args = json.loads(call.function.arguments)
-                result = await _execute_submit_booking(args)
+                result = await _execute_submit_booking(args, prop)
         except (KeyError, ValueError, json.JSONDecodeError) as e:
             logger.warning("submit_booking failed: %s", e)
             result = {"error": "failed to parse booking arguments"}
@@ -343,7 +371,7 @@ async def post_user_message(db: AsyncSession, session_id: int, user_text: str) -
     latency_ms = int((time.perf_counter() - t0) * 1000)
 
     assistant_msg = await _persist_assistant_message(
-        db, session_id, reply_text, tool_call_json, tool_result_json, latency_ms
+        db, session_id, prop.tenant_id, reply_text, tool_call_json, tool_result_json, latency_ms
     )
     return TurnResult(user_message=user_msg, assistant_message=assistant_msg)
 
@@ -362,7 +390,9 @@ async def _stream_text_deltas(**kwargs: Any) -> AsyncIterator[str]:
             yield delta.content
 
 
-async def stream_turn(db: AsyncSession, session_id: int, user_text: str) -> AsyncIterator[dict]:
+async def stream_turn(
+    db: AsyncSession, session_id: int, user_text: str, prop: Property
+) -> AsyncIterator[dict]:
     """Async generator of SSE-ready events for one chat turn:
 
     - {"event": "user_message", "data": {...}}   the persisted user row
@@ -374,7 +404,7 @@ async def stream_turn(db: AsyncSession, session_id: int, user_text: str) -> Asyn
     reply) shape, but streams tokens for whichever call actually produces the
     user-facing text.
     """
-    user_msg, msgs = await _prepare_turn(db, session_id, user_text)
+    user_msg, msgs = await _prepare_turn(db, session_id, user_text, prop)
     yield {
         "event": "user_message",
         "data": {
@@ -442,7 +472,7 @@ async def stream_turn(db: AsyncSession, session_id: int, user_text: str) -> Asyn
                     result = {"error": f"unknown tool {call['name']}"}
                 else:
                     args = json.loads(call["arguments"])
-                    result = await _execute_submit_booking(args)
+                    result = await _execute_submit_booking(args, prop)
             except (KeyError, ValueError, json.JSONDecodeError) as e:
                 logger.warning("submit_booking failed: %s", e)
                 result = {"error": "failed to parse booking arguments"}
@@ -477,7 +507,7 @@ async def stream_turn(db: AsyncSession, session_id: int, user_text: str) -> Asyn
 
     latency_ms = int((time.perf_counter() - t0) * 1000)
     assistant_msg = await _persist_assistant_message(
-        db, session_id, reply_text, tool_call_json, tool_result_json, latency_ms
+        db, session_id, prop.tenant_id, reply_text, tool_call_json, tool_result_json, latency_ms
     )
     yield {
         "event": "done",

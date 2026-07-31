@@ -1,11 +1,12 @@
 from collections.abc import AsyncIterator
 
 from loguru import logger
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from .config import get_settings
+from .tenancy import current_tenant_id
 
 settings = get_settings()
 
@@ -29,6 +30,30 @@ operator_engine = create_async_engine(_operator_url, echo=False, future=True)
 OperatorSessionLocal = async_sessionmaker(
     operator_engine, expire_on_commit=False, class_=AsyncSession
 )
+
+
+@event.listens_for(engine.sync_engine, "begin")
+def _stamp_tenant_on_transaction(connection) -> None:  # type: ignore[no-untyped-def]
+    """Stamp the current tenant onto every transaction the app engine opens.
+
+    The row-level security policies compare `tenant_id` against this setting, so
+    it has to be present on every transaction — and there is usually more than
+    one per request. `chat_service` commits mid-turn, and SQLAlchemy silently
+    opens a fresh transaction for the next statement; setting the variable once in
+    a request dependency would leave that second transaction unstamped, and its
+    writes would be rejected. Hooking `begin` instead means every transaction gets
+    stamped, including the ones nobody wrote code for.
+
+    `set_config(..., true)` rather than `SET LOCAL` because asyncpg cannot bind
+    parameters to `SET`, and a tenant id has no business being interpolated into
+    SQL text. The `true` makes it transaction-local, so nothing leaks to the next
+    checkout of a pooled connection.
+    """
+    tenant_id = current_tenant_id.get()
+    connection.execute(
+        text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
+        {"tenant_id": str(tenant_id) if tenant_id else ""},
+    )
 
 
 class Base(DeclarativeBase):

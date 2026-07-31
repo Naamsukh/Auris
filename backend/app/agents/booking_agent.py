@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..database import AsyncSessionLocal
 from ..models import Booking
+from ..tenancy import tenant_session
 
 SUBMIT_TOOL = {
     "type": "function",
@@ -42,12 +43,24 @@ async def persist_booking(
     requested_dt: datetime,
     reason: str,
     *,
+    tenant_id: uuid.UUID,
+    property_id: uuid.UUID,
     caller_phone: str | None = None,
     call_sid: str | None = None,
     session: AsyncSession | None = None,
 ) -> int:
+    """Record a booking request against one hotel.
+
+    tenant_id and property_id are keyword-only and required: a booking that
+    doesn't say which hotel it is for cannot be stored (the columns are NOT
+    NULL), and a caller reaching one hotel must never create a request against
+    another.
+    """
+
     async def _do(s: AsyncSession) -> int:
         booking = Booking(
+            tenant_id=tenant_id,
+            property_id=property_id,
             caller_name=name,
             caller_phone=caller_phone,
             requested_dt=requested_dt,
@@ -61,5 +74,7 @@ async def persist_booking(
 
     if session is not None:
         return await _do(session)
-    async with AsyncSessionLocal() as s:
+    # No caller-supplied session: open one scoped to this tenant so the row-level
+    # security stamp is present for the insert.
+    async with tenant_session(tenant_id) as s:
         return await _do(s)

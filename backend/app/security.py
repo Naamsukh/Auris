@@ -1,11 +1,16 @@
 import secrets
+import uuid
+from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import get_settings
-from .models.tenant import STATUS_CONNECTED, Tenant
+from .models.tenant import STATUS_CONNECTED, Property, Tenant
 from .services import session_tokens
+from .tenancy import current_tenant_id
 
 # Name of the cookie the admin panel sets. The panel normally forwards the session
 # as a bearer token, but accepting the cookie too keeps direct browser calls (and
@@ -77,3 +82,75 @@ async def require_session(request: Request) -> session_tokens.SessionClaims:
 
 
 SessionClaims = Annotated[session_tokens.SessionClaims, Depends(require_session)]
+
+
+async def tenant_context(
+    claims: Annotated[session_tokens.SessionClaims, Depends(require_session)],
+) -> AsyncIterator[session_tokens.SessionClaims]:
+    """Publish the session's tenant for the rest of the request.
+
+    Set before any database session is opened, so the engine's transaction hook
+    can stamp it. Reset on the way out, because a request handler shares its
+    thread — and its context — with everything that runs after it.
+    """
+    token = current_tenant_id.set(claims.tenant_id)
+    try:
+        yield claims
+    finally:
+        current_tenant_id.reset(token)
+
+
+async def get_tenant_db(
+    _: Annotated[session_tokens.SessionClaims, Depends(tenant_context)],
+) -> AsyncIterator[AsyncSession]:
+    """A database session that carries the caller's tenant.
+
+    Ordering matters: `tenant_context` is a dependency of this one, so the context
+    variable is set before the session opens its first transaction.
+    """
+    from .database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as session:
+        yield session
+
+
+TenantDb = Annotated[AsyncSession, Depends(get_tenant_db)]
+
+
+async def current_property(
+    claims: Annotated[session_tokens.SessionClaims, Depends(tenant_context)],
+    db: TenantDb,
+    x_property_id: Annotated[str | None, Header(alias="X-Property-Id")] = None,
+) -> Property:
+    """Resolve which hotel this request is about, and prove the caller owns it.
+
+    The header comes from a cookie the browser can edit, so it grants nothing on
+    its own — a property belonging to another tenant is reported as missing
+    rather than forbidden, which also avoids confirming that the id exists.
+    """
+    if not x_property_id:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "X-Property-Id is required to identify the hotel"
+        )
+
+    try:
+        property_id = uuid.UUID(x_property_id)
+    except ValueError:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "X-Property-Id is not a valid id"
+        ) from None
+
+    prop = (
+        await db.execute(
+            select(Property).where(
+                Property.id == property_id, Property.tenant_id == claims.tenant_id
+            )
+        )
+    ).scalar_one_or_none()
+
+    if prop is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown property")
+    return prop
+
+
+CurrentProperty = Annotated[Property, Depends(current_property)]

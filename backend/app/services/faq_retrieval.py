@@ -8,24 +8,45 @@ and the HTTP chat service) need no format changes.
 
 from __future__ import annotations
 
+import uuid
+
 from loguru import logger
 from sqlalchemy import select, text
 
 from ..database import AsyncSessionLocal
 from ..models import FAQ
+from ..tenancy import tenant_session
 from .embeddings import embed_text
 
 
 class FaqRetrievalService:
-    async def query(self, query_text: str, top_k: int = 5) -> list[str]:
-        """Return the top_k FAQs most similar to `query_text`, formatted as
-        `"Q: <question>\nA: <answer>"` strings (Moss-compatible)."""
+    async def query(
+        self,
+        query_text: str,
+        *,
+        tenant_id: uuid.UUID,
+        property_id: uuid.UUID,
+        top_k: int = 5,
+    ) -> list[str]:
+        """Return the top_k of *this hotel's* FAQs most similar to `query_text`.
+
+        Scoping is required, not optional: an unscoped search would read one
+        hotel's answers out to another hotel's caller. The (tenant_id,
+        property_id) index prunes to this property first and the distance is then
+        computed exactly over what remains — which is also why there is no HNSW
+        index here, since an approximate scan would apply the filter afterwards
+        and could return nothing for a property with few rows.
+        """
         qvec = await embed_text(query_text)
-        async with AsyncSessionLocal() as s:
+        async with tenant_session(tenant_id) as s:
             rows = (
                 await s.execute(
                     select(FAQ.question, FAQ.answer)
-                    .where(FAQ.embedding.is_not(None))
+                    .where(
+                        FAQ.tenant_id == tenant_id,
+                        FAQ.property_id == property_id,
+                        FAQ.embedding.is_not(None),
+                    )
                     .order_by(FAQ.embedding.cosine_distance(qvec))
                     .limit(top_k)
                 )
