@@ -55,13 +55,14 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
-        title="Auris — Finance AI Voice Agent",
+        title="Auris — AI voice receptionist for hotels",
         version="0.1.0",
         description=(
-            "Inbound Twilio calls flow through a Pipecat voice pipeline; the "
-            "LLM self-routes via tool selection (pgvector-retrieved FAQs vs the "
-            "submit_booking tool). The /chat HTTP API exposes the same agent "
-            "over text with persistent sessions for testing and admin use."
+            "Multi-tenant AI receptionist distributed through the Apaleo Store. "
+            "Hoteliers sign in with Apaleo; each hotel gets its own phone number, "
+            "FAQs, voice, and facts. Inbound calls are routed by the dialed number "
+            "through a Pipecat voice pipeline, and /chat exposes the same agent "
+            "over text for testing."
         ),
         lifespan=lifespan,
     )

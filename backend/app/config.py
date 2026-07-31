@@ -61,14 +61,14 @@ class Settings(BaseSettings):
 
     cartesia_api_key: str = ""
 
+    # No single phone number: each property carries its own, assigned by an
+    # operator, and that number is what routes an inbound call to a tenant.
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
-    twilio_phone_number: str = ""
     twilio_websocket_url: str = ""
 
     telnyx_api_key: str = ""
     telnyx_connection_id: str = ""
-    telnyx_phone_number: str = ""
     telnyx_websocket_url: str = ""
     # Ed25519 public key from the Telnyx portal, used to verify webhook
     # signatures. TeXML applications aren't signed that way, so a shared secret in

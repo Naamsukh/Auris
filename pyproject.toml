@@ -1,7 +1,7 @@
 [project]
 name = "auris"
 version = "0.1.0"
-description = "Finance AI voice agent: Pipecat + Twilio + Postgres/pgvector"
+description = "Multi-tenant AI voice receptionist for hotels (Apaleo Store app)"
 requires-python = ">=3.12"
 readme = "README.md"
 dependencies = [

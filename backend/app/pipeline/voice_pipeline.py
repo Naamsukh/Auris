@@ -478,7 +478,7 @@ async def _run_voice_pipeline(
     )
     context_trimmer = ContextTrimmer(context, keep_recent=12)
     transcript_recorder = TranscriptRecorder(call_sid, caller_number, tenant_id=ctx.tenant_id)
-    idle_handler = UserIdleHandler(idle_timeout=5.0, max_idle_count=3)
+    idle_handler = UserIdleHandler(idle_timeout=5.0, max_idle_count=3, hotel_name=ctx.property.name)
 
     async def _end_call_handler(params):  # type: ignore[no-untyped-def]
         # Speak a short sign-off, then flag the call for termination. The idle
