@@ -101,3 +101,25 @@ export interface ChatTurn {
   user_message: ChatMessage;
   assistant_message: ChatMessage;
 }
+
+export interface PropertySummary {
+  id: string;
+  apaleo_property_id: string;
+  name: string;
+  timezone: string;
+  phone_number: string | null;
+  personality_key: string;
+  has_phone_number: boolean;
+}
+
+export interface TenantSummary {
+  id: string;
+  account_code: string;
+  name: string | null;
+}
+
+/** Response from the backend's /auth/me — who is signed in, and their hotels. */
+export interface Me {
+  tenant: TenantSummary;
+  properties: PropertySummary[];
+}
