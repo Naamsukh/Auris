@@ -24,10 +24,7 @@ async def list_faqs(
 ) -> Page[FAQOut]:
     total = (await db.execute(select(func.count()).select_from(FAQ))).scalar_one()
     res = await db.execute(
-        select(FAQ)
-        .order_by(FAQ.created_at.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
+        select(FAQ).order_by(FAQ.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
     )
     items = list(res.scalars().all())
     return Page(items=items, total=total, page=page, page_size=page_size)
@@ -52,9 +49,7 @@ async def create_faq(payload: FAQCreate, db: AsyncSession = Depends(get_db)) -> 
     try:
         embedding = await embed_text(_doc_text(payload.question, payload.answer))
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, f"Failed to embed FAQ: {e}"
-        ) from e
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to embed FAQ: {e}") from e
 
     faq = FAQ(question=payload.question, answer=payload.answer, embedding=embedding)
     db.add(faq)
@@ -69,9 +64,7 @@ async def create_faq(payload: FAQCreate, db: AsyncSession = Depends(get_db)) -> 
     dependencies=[Depends(require_operator_key)],
     summary="Update FAQ and re-embed for pgvector retrieval",
 )
-async def update_faq(
-    faq_id: int, payload: FAQUpdate, db: AsyncSession = Depends(get_db)
-) -> FAQ:
+async def update_faq(faq_id: int, payload: FAQUpdate, db: AsyncSession = Depends(get_db)) -> FAQ:
     faq = await db.get(FAQ, faq_id)
     if not faq:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "FAQ not found")
@@ -79,9 +72,7 @@ async def update_faq(
     try:
         embedding = await embed_text(_doc_text(payload.question, payload.answer))
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, f"Failed to embed FAQ: {e}"
-        ) from e
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to embed FAQ: {e}") from e
 
     faq.question = payload.question
     faq.answer = payload.answer

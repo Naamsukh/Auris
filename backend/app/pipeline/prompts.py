@@ -167,8 +167,7 @@ def render_memory(text: str) -> str:
     body = text.strip() or "(nothing recorded yet)"
     return (
         "CALLER MEMORY — what you've learned about this caller so far this call. "
-        "Use it to stay consistent and avoid re-asking details they already gave.\n"
-        + body
+        "Use it to stay consistent and avoid re-asking details they already gave.\n" + body
     )
 
 
@@ -180,9 +179,7 @@ async def update_caller_memory(current: str, note: str) -> str:
     """
     from ..agents.llm_client import create_chat_completion
 
-    user_payload = (
-        f"CURRENT MEMORY:\n{current.strip() or '(empty)'}\n\nNEW NOTE:\n{note.strip()}"
-    )
+    user_payload = f"CURRENT MEMORY:\n{current.strip() or '(empty)'}\n\nNEW NOTE:\n{note.strip()}"
     try:
         resp = await create_chat_completion(
             temperature=0,

@@ -25,9 +25,7 @@ def _client() -> AsyncOpenAI:
     return AsyncOpenAI(api_key=get_settings().openai_api_key)
 
 
-async def embed_texts(
-    texts: list[str], batch_size: int = EMBED_BATCH_SIZE
-) -> list[list[float]]:
+async def embed_texts(texts: list[str], batch_size: int = EMBED_BATCH_SIZE) -> list[list[float]]:
     """Embed texts in batched OpenAI calls (one request per `batch_size` chunk).
 
     Preserves input order. Logs per-batch progress so large seeds are monitorable.

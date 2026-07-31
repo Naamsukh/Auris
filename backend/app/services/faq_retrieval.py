@@ -37,9 +37,7 @@ class FaqRetrievalService:
         try:
             async with AsyncSessionLocal() as s:
                 ok = (
-                    await s.execute(
-                        text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
-                    )
+                    await s.execute(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'"))
                 ).first()
             return ok is not None
         except Exception as e:  # noqa: BLE001

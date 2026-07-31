@@ -135,10 +135,14 @@ async def _run_voice_pipeline(
             stream_sid = data.get("stream_id") or start.get("stream_id", "")
             media_format = start.get("media_format", {}) or {}
             outbound_encoding = media_format.get("encoding", "PCMU")  # decode what Telnyx sends us
-            inbound_encoding = "PCMU"  # always send PCMU to Telnyx (matches pipecat official example)
+            inbound_encoding = (
+                "PCMU"  # always send PCMU to Telnyx (matches pipecat official example)
+            )
             logger.info(
                 "Telnyx start | stream_id={!r} | call_control_id={!r} | encoding={!r}",
-                stream_sid, call_control_id, inbound_encoding,
+                stream_sid,
+                call_control_id,
+                inbound_encoding,
             )
 
     # Webhook-forwarded ?cid= is preferred since the Telnyx start event often
@@ -151,11 +155,15 @@ async def _run_voice_pipeline(
         logger.warning(
             "No provider call id captured | provider={} | direction={} — "
             "recording call_sid='unknown'. Check the webhook is forwarding ?cid=.",
-            provider, direction,
+            provider,
+            direction,
         )
     logger.info(
         "Call identified | provider={} | direction={} | call_sid={} | peer={}",
-        provider, direction, call_sid, caller_number,
+        provider,
+        direction,
+        call_sid,
+        caller_number,
     )
     await record_call_start(call_sid, call_id, provider, direction, caller_number)
 
@@ -207,7 +215,9 @@ async def _run_voice_pipeline(
 
     logger.info(
         "TTS | personality={} | provider={} | voice={}",
-        persona.key, persona.provider.value, persona.voice_id,
+        persona.key,
+        persona.provider.value,
+        persona.voice_id,
     )
     if persona.provider == TTSProvider.CARTESIA:
         tts = CartesiaTTSService(
@@ -246,9 +256,7 @@ async def _run_voice_pipeline(
     llm_extra: dict = {}
     if "gpt-oss" in llm_model:
         llm_extra["reasoning_effort"] = settings.groq_reasoning_effort
-    llm_service_cls = (
-        CerebrasLLMService if provider == "cerebras" else GroqLLMService
-    )
+    llm_service_cls = CerebrasLLMService if provider == "cerebras" else GroqLLMService
     llm = llm_service_cls(
         api_key=api_key_for(provider),
         settings=llm_service_cls.Settings(
@@ -330,9 +338,7 @@ async def _run_voice_pipeline(
             {"role": "system", "content": build_voice_system(persona.name)},
             memory_msg,
         ],
-        tools=ToolsSchema(
-            standard_tools=[submit_booking_schema, remember_schema, end_call_schema]
-        ),
+        tools=ToolsSchema(standard_tools=[submit_booking_schema, remember_schema, end_call_schema]),
     )
 
     # Deepgram Flux broadcasts UserStartedSpeakingFrame / UserStoppedSpeakingFrame
@@ -384,10 +390,7 @@ async def _run_voice_pipeline(
             # re-run. Re-running the model here to verbalize the result is what
             # let gpt-oss degenerate into garbled token bursts (ellipsis/dots
             # streamed straight to TTS); a fixed string can't glitch.
-            speak = (
-                f"Booked. Confirmation number {booking_id}. "
-                "Anything else I can help you with?"
-            )
+            speak = f"Booked. Confirmation number {booking_id}. Anything else I can help you with?"
             await params.llm.push_frame(TTSSpeakFrame(speak))
             await params.result_callback(
                 {"ok": True, "booking_id": booking_id},
@@ -471,9 +474,7 @@ async def _run_voice_pipeline(
     @transport.event_handler("on_client_disconnected")
     async def _on_disconnect(_transport, _client):  # type: ignore[no-untyped-def]
         try:
-            snapshot = (
-                memory_state["text"].strip() or serialize_caller_context(context.messages)
-            )
+            snapshot = memory_state["text"].strip() or serialize_caller_context(context.messages)
             await finalize_call(call_sid, snapshot)
         except Exception:  # noqa: BLE001
             logger.exception("Failed to finalize call on disconnect")

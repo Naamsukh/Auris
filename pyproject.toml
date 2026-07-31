@@ -20,6 +20,8 @@ dependencies = [
     "twilio>=9.3",
     "pipecat-ai[cartesia,deepgram,elevenlabs,groq,silero,websocket]==1.1.0",
     "alembic>=1.18.5",
+    "pyjwt[crypto]>=2.9",
+    "cryptography>=43",
 ]
 
 [dependency-groups]
@@ -27,6 +29,7 @@ dev = [
     "ruff>=0.7",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
+    "respx>=0.23.1",
 ]
 
 [tool.ruff]
@@ -39,6 +42,9 @@ ignore = ["E501", "B008"]  # B008: FastAPI Depends() in defaults is idiomatic
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# The project isn't installed as a package (see [tool.uv] below), so the repo root
+# has to be importable for `backend.app.*` and `tests.*` to resolve.
+pythonpath = ["."]
 
 [tool.uv]
 package = false

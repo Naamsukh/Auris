@@ -103,9 +103,7 @@ async def list_sessions(
     response_model=SessionDetail,
     summary="Get a chat session with all its messages",
 )
-async def get_session(
-    session_id: int, db: AsyncSession = Depends(get_db)
-) -> SessionDetail:
+async def get_session(session_id: int, db: AsyncSession = Depends(get_db)) -> SessionDetail:
     try:
         session = await chat_service.get_session(db, session_id)
     except chat_service.SessionNotFoundError as e:
@@ -183,9 +181,7 @@ async def post_message_stream(
     response_model=SessionOut,
     summary="End a chat session",
 )
-async def close_session(
-    session_id: int, db: AsyncSession = Depends(get_db)
-) -> SessionOut:
+async def close_session(session_id: int, db: AsyncSession = Depends(get_db)) -> SessionOut:
     try:
         session = await chat_service.close_session(db, session_id)
     except chat_service.SessionNotFoundError as e:

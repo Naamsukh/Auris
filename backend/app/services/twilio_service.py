@@ -52,7 +52,15 @@ async def place_outbound_call(to_number: str, personality: str | None = None) ->
     # from the media-stream `start` event; here we add direction and the dialed
     # number (the "user" for an outbound call).
     query = urlencode(
-        {k: v for k, v in {"personality": personality or "", "direction": "outbound", "peer": to_number}.items() if v}
+        {
+            k: v
+            for k, v in {
+                "personality": personality or "",
+                "direction": "outbound",
+                "peer": to_number,
+            }.items()
+            if v
+        }
     )
     ws_url = s.twilio_websocket_url.rstrip("/") + "/ws/twilio?" + query
     twiml = _build_stream_twiml(ws_url)

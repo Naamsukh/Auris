@@ -75,7 +75,8 @@ async def get_call(id: int, db: AsyncSession = Depends(get_db)) -> Call:  # noqa
     summary="Get a call's turn-by-turn transcript",
 )
 async def get_call_transcript(
-    id: int, db: AsyncSession = Depends(get_db)  # noqa: A002
+    id: int,
+    db: AsyncSession = Depends(get_db),  # noqa: A002
 ) -> list[CallTranscript]:
     call = await db.get(Call, id)
     if call is None:

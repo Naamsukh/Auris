@@ -62,7 +62,9 @@ async def place_outbound_call(to_number: str, personality: str | None = None) ->
 
     # `direction=outbound` tells the answer webhook this is an outbound leg so it
     # forwards the right metadata (and picks To, not From, as the user's number).
-    query = urlencode({k: v for k, v in {"personality": personality or "", "direction": "outbound"}.items() if v})
+    query = urlencode(
+        {k: v for k, v in {"personality": personality or "", "direction": "outbound"}.items() if v}
+    )
     answer_url = _public_https_base() + "/incoming-call-telnyx?" + query
     endpoint = f"{TELNYX_API_BASE}/texml/calls/{s.telnyx_connection_id}"
 
@@ -83,8 +85,13 @@ async def place_outbound_call(to_number: str, personality: str | None = None) ->
     # guessing one name.
     data = body.get("data", body) if isinstance(body, dict) else {}
     candidates = (
-        "sid", "Sid", "CallSid", "call_sid",
-        "call_control_id", "call_leg_id", "call_session_id",
+        "sid",
+        "Sid",
+        "CallSid",
+        "call_sid",
+        "call_control_id",
+        "call_leg_id",
+        "call_session_id",
     )
     for source in (data, body):
         if not isinstance(source, dict):

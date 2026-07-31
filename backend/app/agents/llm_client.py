@@ -83,6 +83,4 @@ async def create_chat_completion(**kwargs):
             )
     if last_exc is not None:
         raise last_exc
-    raise RuntimeError(
-        f"No LLM provider available — set an API key for one of {provider_order()}"
-    )
+    raise RuntimeError(f"No LLM provider available — set an API key for one of {provider_order()}")

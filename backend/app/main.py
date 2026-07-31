@@ -5,7 +5,18 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 
-from .api.routes import bookings, calls, chat, faqs, health, outbound, telnyx, twilio
+from .api.routes import (
+    auth,
+    bookings,
+    calls,
+    chat,
+    faqs,
+    health,
+    operator,
+    outbound,
+    telnyx,
+    twilio,
+)
 from .config import get_settings
 from .database import assert_app_role
 
@@ -32,6 +43,9 @@ logger.add(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Fail fast on a configuration that would serve tenants insecurely, before any
+    # request is accepted.
+    get_settings().require_production_secrets()
     # Schema is Alembic's job (`alembic upgrade head`), not the app's. All the app
     # checks at boot is that it connects as a role row-level security applies to.
     await assert_app_role()
@@ -52,15 +66,21 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # The only browser origin is the admin panel. The previous allowlist named this
+    # backend's own URL, which is not an origin any browser sends, and fell back to
+    # "*" locally — a wildcard that a credentialed request must never be granted now
+    # that authentication rides in a cookie.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"] if settings.app_env == "local" else [settings.backend_url],
+        allow_origins=[settings.panel_base_url],
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Property-Id"],
     )
 
     app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(operator.router)
     app.include_router(faqs.router)
     app.include_router(twilio.router)
     app.include_router(telnyx.router)

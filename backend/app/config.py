@@ -72,6 +72,66 @@ class Settings(BaseSettings):
     telnyx_websocket_url: str = ""
 
     backend_url: str = "http://localhost:8000"
+    # Public HTTPS origin of this backend. Provider webhook signatures are computed
+    # over the URL the provider dialed, which is not the URL the app sees behind
+    # ngrok or a load balancer — and client-supplied X-Forwarded-* headers are not
+    # trustworthy input for a signature check, so the canonical base is configured.
+    app_base_url: str = "http://localhost:8000"
+    # Public origin of the admin panel: the CORS allowlist and the OAuth redirect.
+    panel_base_url: str = "http://localhost:3000"
+
+    # ----- Apaleo Connect (OAuth 2.0 authorization code + OIDC) -----
+    apaleo_client_id: str = ""
+    apaleo_client_secret: str = ""
+    apaleo_identity_url: str = "https://identity.apaleo.com"
+    apaleo_api_url: str = "https://api.apaleo.com"
+
+    # Fernet key(s) protecting stored Apaleo refresh tokens. Comma-separated to
+    # allow rotation: the first key encrypts, every key can decrypt.
+    token_encryption_key: str = ""
+    # Signs our own session cookies and the short-lived call tokens.
+    session_jwt_secret: str = ""
+    # Shared between the admin panel's server side and this backend, so only the
+    # panel can start an OAuth flow or exchange a code.
+    internal_api_key: str = ""
+
+    @property
+    def token_encryption_keys(self) -> list[str]:
+        return [key.strip() for key in self.token_encryption_key.split(",") if key.strip()]
+
+    def require_production_secrets(self) -> None:
+        """Refuse to boot outside local dev with missing or trivially weak secrets.
+
+        Every value here is what stands between one hotel's guest data and another's.
+        A deployment that forgets one should fail loudly at startup rather than serve
+        traffic with a signing key of "" that every attacker can guess.
+        """
+        if self.app_env == "local":
+            return
+
+        problems: list[str] = []
+        for name, value, minimum in (
+            ("SESSION_JWT_SECRET", self.session_jwt_secret, 32),
+            ("OPERATOR_API_KEY", self.operator_api_key, 32),
+            ("INTERNAL_API_KEY", self.internal_api_key, 32),
+            ("APALEO_CLIENT_SECRET", self.apaleo_client_secret, 8),
+        ):
+            if not value:
+                problems.append(f"{name} is not set")
+            elif len(value) < minimum:
+                problems.append(f"{name} is shorter than {minimum} characters")
+
+        if not self.token_encryption_keys:
+            problems.append("TOKEN_ENCRYPTION_KEY is not set")
+        if not self.apaleo_client_id:
+            problems.append("APALEO_CLIENT_ID is not set")
+        if not self.app_base_url.startswith("https://"):
+            problems.append("APP_BASE_URL must be https outside local development")
+
+        if problems:
+            raise RuntimeError(
+                "refusing to start with an insecure configuration: " + "; ".join(problems)
+            )
 
 
 @lru_cache

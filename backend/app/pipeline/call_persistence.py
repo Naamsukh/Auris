@@ -63,12 +63,16 @@ async def finalize_call(call_sid: str, context_text: str) -> None:
             )
 
         turns = (
-            await s.execute(
-                select(CallTranscript)
-                .where(CallTranscript.call_sid == call_sid)
-                .order_by(CallTranscript.ts)
+            (
+                await s.execute(
+                    select(CallTranscript)
+                    .where(CallTranscript.call_sid == call_sid)
+                    .order_by(CallTranscript.ts)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         full_transcript = "\n".join(f"{t.role}: {t.text}" for t in turns)
 
         await s.execute(
