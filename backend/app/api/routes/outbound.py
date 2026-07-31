@@ -1,26 +1,18 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...database import get_db
 from ...models import FAQ, Booking, Call
 from ...personalities import PERSONALITIES
 from ...schemas import AdminStatsOut, OutboundCallRequest, PersonalityOut
-from ...security import require_admin_key
+from ...security import CurrentProperty, TenantDb, require_session
 from ...services.faq_retrieval import get_faq_retrieval_service
 from ...services.telnyx_service import place_outbound_call as place_telnyx_call
 from ...services.twilio_service import place_outbound_call as place_twilio_call
 
-router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
-
-
-@router.get(
-    "/auth/verify",
-    summary="Verify the admin key",
-    description="Returns 200 when the X-Admin-Key header matches the configured admin key.",
-)
-async def verify_admin_key() -> dict:
-    return {"ok": True}
+# No /admin prefix: these are the signed-in hotelier's own endpoints, and the
+# key-verification route they used to sit beside is gone — /auth/me replaced it
+# when the shared admin key stopped being a credential.
+router = APIRouter(tags=["workspace"], dependencies=[Depends(require_session)])
 
 
 @router.get(
@@ -39,32 +31,50 @@ async def list_personalities() -> list[PersonalityOut]:
 @router.get(
     "/stats",
     response_model=AdminStatsOut,
-    summary="Dashboard summary counts",
-    description="Counts backing the admin dashboard's stat cards, plus orchestrator health.",
+    summary="Dashboard summary counts for the selected hotel",
+    description="Counts backing the dashboard's stat cards, plus retrieval health.",
 )
-async def admin_stats(db: AsyncSession = Depends(get_db)) -> AdminStatsOut:
-    total_calls = (await db.execute(select(func.count()).select_from(Call))).scalar_one()
-    total_bookings = (await db.execute(select(func.count()).select_from(Booking))).scalar_one()
-    total_faqs = (await db.execute(select(func.count()).select_from(FAQ))).scalar_one()
-    retrieval_ok = await get_faq_retrieval_service().ping()
+async def workspace_stats(db: TenantDb, prop: CurrentProperty) -> AdminStatsOut:
+    # These counts were global before multi-tenancy, which would now quietly show
+    # a hotel everyone else's totals — a data leak the dashboard would present as
+    # its own numbers.
+    async def count_for(model) -> int:
+        return (
+            await db.execute(
+                select(func.count())
+                .select_from(model)
+                .where(model.tenant_id == prop.tenant_id, model.property_id == prop.id)
+            )
+        ).scalar_one()
+
     return AdminStatsOut(
-        total_calls=total_calls,
-        total_bookings=total_bookings,
-        total_faqs=total_faqs,
+        total_calls=await count_for(Call),
+        total_bookings=await count_for(Booking),
+        total_faqs=await count_for(FAQ),
+        # Personalities are a fixed catalogue, and retrieval health is
+        # infrastructure — neither is tenant data.
         total_personalities=len(PERSONALITIES),
-        orchestrator_online=retrieval_ok,
+        orchestrator_online=await get_faq_retrieval_service().ping(),
     )
 
 
 @router.post(
     "/outbound",
-    summary="Place a test outbound call",
-    description="Dials the given number and connects the answered call to the inbound webhook.",
+    summary="Place a test outbound call from this hotel's number",
+    description="Dials the given number and connects the answered call to this hotel's agent.",
 )
-async def outbound(payload: OutboundCallRequest) -> dict:
+async def outbound(payload: OutboundCallRequest, prop: CurrentProperty) -> dict:
+    if not prop.phone_number:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "this property has no phone number yet — contact us to activate it",
+        )
+
     placer = place_telnyx_call if payload.provider == "telnyx" else place_twilio_call
     try:
-        call_sid = await placer(payload.to_number, payload.personality)
+        # The property decides which number to dial from; the requested voice is
+        # an override for this one test call, carried inside the signed token.
+        call_sid = await placer(payload.to_number, prop, personality=payload.personality)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from e
     return {"call_sid": call_sid, "provider": payload.provider, "personality": payload.personality}

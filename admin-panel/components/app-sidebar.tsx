@@ -14,6 +14,8 @@ import {
   PhoneOutgoing,
 } from "lucide-react";
 
+import { PropertySwitcher } from "@/components/property-switcher";
+import type { PropertySummary } from "@/lib/types";
 import {
   Sidebar,
   SidebarContent,
@@ -37,7 +39,15 @@ const NAV_ITEMS = [
   { href: "/agents", label: "Agents", icon: Bot },
 ];
 
-export function AppSidebar() {
+export function AppSidebar({
+  tenantName,
+  properties,
+  activePropertyId,
+}: {
+  tenantName: string | null;
+  properties: PropertySummary[];
+  activePropertyId: string | null;
+}) {
   const pathname = usePathname();
   const router = useRouter();
 
@@ -56,8 +66,13 @@ export function AppSidebar() {
           </div>
           <div className="flex min-w-0 flex-col leading-tight">
             <span className="truncate text-sm font-semibold">Auris</span>
-            <span className="truncate text-[11px] text-muted-foreground">Control Panel</span>
+            <span className="truncate text-[11px] text-muted-foreground">
+              {tenantName ?? "Control Panel"}
+            </span>
           </div>
+        </div>
+        <div className="mt-3">
+          <PropertySwitcher properties={properties} activePropertyId={activePropertyId} />
         </div>
       </SidebarHeader>
       <SidebarSeparator className="mx-0" />

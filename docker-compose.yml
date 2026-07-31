@@ -1,11 +1,11 @@
 # Local/dev Postgres with pgvector preinstalled.
 #
 #   docker compose up -d db
+#   make migrate            # creates the schema and the pgvector extension
 #
-# The app's init_db() runs `CREATE EXTENSION IF NOT EXISTS vector` on startup,
-# and `scripts/seed_faqs_pg.py` populates the faqs table with embeddings.
-# Matches the default DATABASE_URL in .env.example:
-#   postgresql+asyncpg://auris:auris@localhost:5432/auris
+# initdb/ creates the auris_app and auris_operator runtime roles on a fresh
+# volume. Matches the default DATABASE_URL in .env.example:
+#   postgresql+asyncpg://auris_app:auris_app@localhost:5432/auris
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -19,6 +19,7 @@ services:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - auris_pgdata:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U auris -d auris"]
       interval: 5s

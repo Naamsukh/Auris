@@ -4,7 +4,7 @@ import { PageHeader } from "@/components/page-header";
 import { OutboundForm } from "@/components/outbound/outbound-form";
 
 async function getPersonalities(): Promise<Personality[]> {
-  const res = await backendFetch("/admin/personalities");
+  const res = await backendFetch("/personalities");
   if (!res.ok) return [];
   return res.json();
 }

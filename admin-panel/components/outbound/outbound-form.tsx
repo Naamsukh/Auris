@@ -35,7 +35,7 @@ export function OutboundForm({ personalities }: { personalities: Personality[] }
     setPending(true);
     setResult(null);
     try {
-      const res = await fetch("/api/admin/outbound", {
+      const res = await fetch("/api/outbound", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ to_number: toNumber.trim(), provider, personality }),

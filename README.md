@@ -1,155 +1,138 @@
-# Auris — Finance AI Voice Agent
+# Auris — AI voice receptionist for hotels
 
-A voice agent for finance firms. Inbound Twilio calls flow through a Pipecat voice pipeline; an LLM router decides whether the caller wants to ask an FAQ (answered via Moss retrieval) or book a meeting. A WebSocket chat endpoint exposes the same agent over text for quick testing without STT/TTS, and a Next.js admin panel manages FAQs, places test calls, and lets you chat with the agent.
+A multi-tenant AI receptionist distributed through the [Apaleo Store](https://apaleo.dev/guides/apaleo-store/listing-your-app.html). A hotelier connects their Apaleo account, we assign their hotel a phone number, and the agent answers guest calls: questions from that hotel's own FAQs, and booking requests. A text chat endpoint exercises the same agent without STT/TTS, and a Next.js panel manages FAQs, calls, bookings, and test calls.
 
-## Architecture
+## Tenancy model
 
 ```
-        ┌───────────────┐                ┌──────────────────────────────┐
-PSTN ───▶│   Twilio      │── audio ws ──▶│  FastAPI /ws/twilio          │
-        └───────────────┘                │     │                        │
-                                         │     ▼  Pipecat Pipeline      │
-        ┌───────────────┐                │  Deepgram STT                │
-        │  Admin Panel  │── HTTP/WS ────▶│   ↓                          │
-        │  (Next.js)    │                │  MossContextInjector (custom)│
-        └───────────────┘                │   ↓                          │
-                                         │  Groq LLM (+ submit_booking) │
-                                         │   ↓                          │
-                                         │  ElevenLabs TTS              │
-                                         └──────────────────────────────┘
-                                              │
-                                              ▼
-                                          Postgres + pgvector (FAQs, Bookings, Transcripts)
+Apaleo account  ──►  tenant          one OAuth connection, one refresh token
+                       │
+                       ├─► property  one hotel: phone number, FAQs, voice, facts
+                       └─► property
 ```
 
-The text path (`/ws/chat`) routes through `router_agent → faq_agent | booking_agent`, retrieves FAQs from Postgres + pgvector (OpenAI embeddings), and writes the same `Booking` rows. No STT/TTS, no Pipecat — useful for testing agent logic in isolation. Both paths use Groq for LLM inference (default model `llama-3.3-70b-versatile`, configurable via `GROQ_MODEL`).
+A **tenant** is one Apaleo account, keyed by the `account_code` claim in the tokens Apaleo issues — consent is granted per account, so that claim is the tenant identity we get at install time. A **property** is one hotel inside it, because a group running three hotels needs three phone numbers, three FAQ sets, and three sets of facts under a single login.
+
+Every table holding tenant data carries `tenant_id NOT NULL`; FAQs, calls, bookings, and chat sessions also carry `property_id`.
+
+### How isolation is enforced
+
+Three layers, because the first two are code and code gets forgotten:
+
+1. **Identity.** Requests authenticate with a session token issued after Apaleo signs the user in. `require_session` verifies it, confirms the tenant is still connected, and checks the revocation watermark — all in one dependency, so no route can be written that skips part of it.
+2. **Scoping.** Every query filters by tenant, and by property where relevant. `X-Property-Id` is validated against the session's tenant, so the browser-readable cookie behind it grants nothing.
+3. **Row-level security.** Postgres policies compare `tenant_id` against `app.tenant_id`, stamped onto every transaction. An unset value reads *zero* rows, so a forgotten filter returns nothing instead of everything, and `WITH CHECK` turns a mis-stamped write into an error.
+
+The app connects as `auris_app`, which owns nothing — owners bypass their own tables' policies, so `assert_app_role()` refuses to boot outside local development if the app's role could ignore RLS. Genuinely cross-tenant work (OAuth install, mapping a dialed number to a hotel, refreshing tokens) runs as `auris_operator`: a *separate role* rather than a session flag, so switching into it needs different credentials rather than one stray `SET`.
+
+[tests/test_isolation.py](tests/test_isolation.py) (through the API) and [tests/test_rls.py](tests/test_rls.py) (against the database, with deliberately unscoped queries) are the release gates for all of this.
+
+### How a call finds its hotel
+
+The dialed number is the only signal an inbound call carries about the tenant:
+
+1. The provider webhook's signature is verified against `APP_BASE_URL` — not a reconstructed request URL, because behind ngrok the app sees an internal address and `X-Forwarded-*` is attacker-controlled.
+2. The dialed number resolves to a property, or the call is rejected. There is no default hotel: answering as one would greet a stranger as its customer and file the transcript in their account.
+3. A five-minute, single-use call token is minted and put on the media-stream URL — the only parameter there. That URL appears in TwiML, which is visible in the provider's console, so the token also carries the `call_sid` and is checked against the call the provider actually connected.
 
 ## Prerequisites
 
-- Python 3.12
-- [`uv`](https://docs.astral.sh/uv/) (`brew install uv` or `curl -LsSf https://astral.sh/uv/install.sh | sh`)
-- A Twilio account, phone number, and an [`ngrok`](https://ngrok.com/) tunnel for inbound calls
-- Accounts/keys for: Groq, Deepgram, ElevenLabs, OpenAI (FAQ embeddings)
-- A Postgres database with the `pgvector` extension (see `docker-compose.yml`)
+- Python 3.12 and [`uv`](https://docs.astral.sh/uv/)
+- Docker (Postgres with pgvector)
+- An [Apaleo developer account](https://apaleo.dev) with a registered Connect client
+- A Twilio or Telnyx number per hotel, and an [`ngrok`](https://ngrok.com/) tunnel for local audio
+- Keys for: Groq or Cerebras (LLM), Deepgram (STT), ElevenLabs or Cartesia (TTS), OpenAI (FAQ embeddings)
 
-## Local development with `uv`
-
-```bash
-cp .env.example .env
-# fill in keys; at minimum: ADMIN_API_KEY, GROQ_*, MOSS_*
-
-uv sync                  # creates .venv and installs deps from pyproject.toml
-uv run uvicorn backend.app.main:app --reload --port 8000
-```
-
-In another terminal:
+## Local development
 
 ```bash
-cd admin-panel
-cp .env.example .env.local   # set BACKEND_URL if not the default localhost:8000
-npm install
-npm run dev
+cp .env.example .env      # fill in the Apaleo client, the secrets, and provider keys
+
+docker compose up -d db   # Postgres + pgvector; initdb creates the runtime roles
+make migrate              # alembic upgrade head — schema, extension, RLS policies
+make backend              # uvicorn on :8000
+
+cd admin-panel && npm install && npm run dev   # panel on :3000
 ```
 
 - Backend Swagger UI: <http://localhost:8000/docs>
 - Admin panel: <http://localhost:3000>
 
-## Local development with Docker
+`make db-reset` destroys the Postgres volume, which is also how the initdb role script gets re-applied.
+
+## Onboarding a hotel
+
+1. The hotelier clicks **Sign in with Apaleo** (or installs from the Apaleo Store — the same flow). The callback creates their tenant, stores an encrypted refresh token, and syncs their properties.
+2. An operator assigns that property a phone number. Until then the agent is unreachable, and the dashboard says so.
+
+   ```bash
+   curl -X PUT http://localhost:8000/operator/properties/$PROPERTY_ID/phone-number \
+     -H "X-Operator-Key: $OPERATOR_API_KEY" -H "Content-Type: application/json" \
+     -d '{"phone_number": "+4930123456", "provider": "twilio"}'
+   ```
+
+   `GET /operator/tenants` lists tenants and their property counts.
+3. The hotel adds FAQs and its facts, then tries the agent from **Chat** or a real call.
+
+## Migrations
+
+Schema changes are Alembic revisions; nothing is created at application startup.
 
 ```bash
-cp .env.example .env
-docker compose -f docker/docker-compose.yml up --build
+make migrate                        # upgrade head
+make migration m="add widgets"      # autogenerate a revision
 ```
 
-The backend service mounts `./backend` into the container so any `.py` change triggers `uvicorn --reload` without rebuilding the image.
+Migrations connect as the owner (`MIGRATIONS_DATABASE_URL`); the app never does. A new table holding tenant data needs `tenant_id`, a grant to both runtime roles, and its own RLS policies — see [0003_rls.py](backend/alembic/versions/0003_rls.py).
 
-## Exposing locally for Twilio Media Streams (outbound only)
-
-Outbound is the only path for now. Twilio still needs a publicly reachable
-WSS URL for the audio stream — but **no HTTP webhook is required**, because
-the call is created with inline TwiML via `calls.create(twiml=...)`.
+## Tests
 
 ```bash
-ngrok http 8000
-# copy the forwarding URL — e.g. https://abc-12-34.ngrok-free.dev
+docker compose up -d db
+make test
 ```
 
-In `.env` set the **base** URL (no path — the code appends `/ws/twilio`):
-
-```
-TWILIO_WEBSOCKET_URL=wss://abc-12-34.ngrok-free.dev
-```
-
-Place a call (admin panel's Outbound Call page, or curl):
-
-```bash
-curl -X POST http://localhost:8000/admin/outbound \
-  -H "X-Admin-Key: $ADMIN_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"to_number": "+1XXXXXXXXXX"}'
-```
-
-Flow: backend asks Twilio to dial `to_number` and passes inline TwiML
-`<Connect><Stream url="wss://.../ws/twilio"/></Connect>`. When the callee
-answers, Twilio opens that WSS, audio flows through the Pipecat pipeline,
-and the agent greets them immediately.
-
-> Trial Twilio accounts only call **verified** numbers. Add yours at
-> Twilio console → Phone Numbers → Verified Caller IDs.
-
-## Smoke-testing the WebSocket chat
-
-The fastest way to verify the agent without setting up Twilio:
-
-1. Sign in to the admin panel with `ADMIN_API_KEY`.
-2. **FAQ Manager** → add a few FAQs (they'll be indexed in Moss).
-3. **Chat** → ask one of the FAQ questions; you should see the answer come back.
-4. **Chat** → say "I want to book a meeting Friday at 3pm with John about portfolio rebalancing"; the booking agent slot-fills and writes a `Booking` row.
-
-Or hit the WebSocket directly with `websocat`:
-
-```bash
-websocat ws://localhost:8000/ws/chat
-> What are your fees?
-< Our typical advisory fee is...
-```
-
-## Environment variables
-
-See [.env.example](.env.example). All values are read by [backend/app/config.py](backend/app/config.py) via `pydantic-settings`. A few notes:
-
-| Variable | Notes |
-|---|---|
-| `APP_ENV` | When `local`, Twilio signature validation is skipped on `/twilio/inbound`. Set to `dev` or `prod` once a public URL is in place. |
-| `ADMIN_API_KEY` | Shared key for FAQ CRUD endpoints and the admin panel login gate. |
-| `TWILIO_WEBSOCKET_URL` | Public `wss://` URL Twilio streams audio to. Derived `https://` form is used for the inbound webhook. |
-| `MOSS_INDEX_NAME` | Single index name; FAQs are upserted as documents in this index. |
-| `GROQ_MODEL` | Default `llama-3.3-70b-versatile` — supports JSON mode and tool calling. For lower latency at the cost of quality, try `llama-3.1-8b-instant`. |
+Each run creates a scratch database, migrates it, and drops it afterwards.
 
 ## Project layout
 
 ```
 backend/app/
-  main.py            FastAPI factory + lifespan
-  config.py          pydantic-settings
-  database.py        async SQLAlchemy engine, Base, get_db, init_db
-  security.py        require_admin_key dependency
-  models/            FAQ, Booking, CallTranscript (SQLAlchemy 2.0 Mapped style)
-  schemas/           pydantic v2 request/response schemas
-  api/routes/        health, faqs, twilio, chat, outbound
-  agents/            prompts, router_agent, faq_agent, booking_agent
-  pipeline/          voice_pipeline.py (Pipecat + Twilio media streams)
-  services/          moss_service, twilio_service
-admin-panel/         Next.js admin panel (FAQs, calls, bookings, chat, agents)
-docker/
-  Dockerfile.backend
-  Dockerfile.admin-panel
-  docker-compose.yml
+  main.py            FastAPI factory + lifespan (config and role checks)
+  config.py          pydantic-settings, incl. the production secret checks
+  database.py        engines for the app and operator roles, tenant stamping
+  tenancy.py         current_tenant_id, tenant_session, operator_session
+  security.py        session auth, tenant context, property resolution
+  models/            tenant, property, FAQ, booking, call, transcript, chat
+  api/routes/        auth, operator, faqs, chat, calls, bookings, twilio, telnyx
+  agents/            prompts, LLM client, booking persistence
+  pipeline/          voice_pipeline (Pipecat), processors, prompts, persistence
+  services/          apaleo, token_store, session_tokens, call_tokens,
+                     call_routing, webhook_signatures, faq_retrieval, chat, telephony
+backend/alembic/     migrations (0001 schema, 0002 tenancy, 0003 RLS)
+admin-panel/         Next.js panel (Apaleo sign-in, property switcher)
+tests/               isolation and RLS gates, OAuth, voice path, migrations
 ```
+
+## Environment variables
+
+See [.env.example](.env.example). Everything is read by [backend/app/config.py](backend/app/config.py) via `pydantic-settings`. Outside `APP_ENV=local` the app refuses to start when a secret is unset, defaulted, or too short — a signing key of `""` should stop a deployment, not serve traffic.
+
+| Variable | Notes |
+|---|---|
+| `APP_BASE_URL` | Public HTTPS origin. Telephony signatures are verified against this, not the request. |
+| `APALEO_CLIENT_ID` / `_SECRET` | Connect client. Register `${PANEL_BASE_URL}/api/oauth/callback` as a redirect URI. |
+| `TOKEN_ENCRYPTION_KEY` | Fernet key(s) for stored refresh tokens. Comma-separated to rotate: first encrypts, all decrypt. |
+| `SESSION_JWT_SECRET` | Signs panel sessions and call tokens. |
+| `INTERNAL_API_KEY` | Panel server ↔ backend, so only the panel can drive the OAuth flow. |
+| `OPERATOR_API_KEY` | Our own cross-tenant tooling. Not a tenant credential. |
+| `DATABASE_URL` | Must be the non-owner app role, or row-level security is inert. |
 
 ## Known caveats
 
-- **Moss retrieval is via the official `moss` SDK only** — no `pipecat-moss`. Both code paths (the WebSocket-chat `faq_agent` and the voice `MossContextInjector` processor) call the same `MossService` wrapper in [moss_service.py](backend/app/services/moss_service.py), which uses `MossClient.{create_index, add_docs, delete_docs, load_index, query}` per the [usemoss/moss Python examples](https://github.com/usemoss/moss/tree/main/examples/python).
-- **`MossContextInjector` is a custom Pipecat `FrameProcessor`** — it sits between STT and the LLM in [voice_pipeline.py](backend/app/pipeline/voice_pipeline.py), intercepts `TranscriptionFrame`s, queries Moss, and injects the snippets as a system message via `LLMMessagesAppendFrame`. Verify the exact frame names against the Pipecat version you install — they're imported lazily inside `run_voice_pipeline` so the rest of the app boots even if names drift.
-- **No call audio recording**: per the design decisions, only text transcripts are persisted. Add Twilio Recording API calls in [twilio.py](backend/app/api/routes/twilio.py) if compliance later requires audio.
-- **No booking conflict checks**: the booking agent records what the caller asked for; double-booking is resolved manually via the admin UI in this MVP.
+- **No Apaleo webhooks or reservation push yet.** Bookings are recorded locally for the hotel to action; nothing is written back to Apaleo. Both are the next phase.
+- **Uninstalls are detected lazily.** Apaleo sends no uninstall notification, so a tenant is marked disconnected when a token refresh returns `invalid_grant`. A transient Apaleo outage is deliberately *not* treated that way.
+- **Single-use call tokens are tracked per process.** Behind more than one worker a leaked stream URL could be replayed once per worker; the `call_sid` binding is what holds in that case. Move the set to Postgres or Redis when scaling out.
+- **Telnyx TeXML webhooks aren't signed** the way Call Control webhooks are, so a URL secret is the fallback. It is weaker, and only used when `TELNYX_PUBLIC_KEY` is unset.
+- **Guest data retention is undecided.** `calls.full_transcript` and `caller_context` hold guest PII indefinitely. Logs mask phone numbers and never quote transcripts, but the database keeps them until someone sets a policy.
+- **No per-user roles inside a tenant.** Anyone who can complete Apaleo's consent for an account administers that workspace.

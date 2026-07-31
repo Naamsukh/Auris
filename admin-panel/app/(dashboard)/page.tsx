@@ -10,14 +10,14 @@ import {
 } from "lucide-react";
 
 import { backendFetch } from "@/lib/backend";
-import type { AdminStats, Health } from "@/lib/types";
+import type { AdminStats, Health, Me } from "@/lib/types";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { QuickActionCard } from "@/components/dashboard/quick-action-card";
 import { FeaturePanel } from "@/components/dashboard/feature-panel";
 
 async function getStats(): Promise<AdminStats | null> {
-  const res = await backendFetch("/admin/stats");
+  const res = await backendFetch("/stats");
   if (!res.ok) return null;
   return res.json();
 }
@@ -28,13 +28,34 @@ async function getHealth(): Promise<Health | null> {
   return res.json();
 }
 
+async function getMe(): Promise<Me | null> {
+  const res = await backendFetch("/auth/me");
+  if (!res.ok) return null;
+  return res.json();
+}
+
 export default async function DashboardPage() {
-  const [stats, health] = await Promise.all([getStats(), getHealth()]);
+  const [stats, health, me] = await Promise.all([getStats(), getHealth(), getMe()]);
   const orchestratorOnline = stats?.orchestrator_online && health?.status === "ok";
+  // Numbers are provisioned for a hotel rather than self-served, so a freshly
+  // installed workspace has an agent that nobody can reach yet. Say so plainly
+  // instead of showing an apparently working dashboard.
+  const awaitingNumber = me !== null && me.properties.every((p) => !p.has_phone_number);
 
   return (
     <div className="flex flex-col gap-8">
-      <PageHeader title="Dashboard" description="Auris Control Panel" />
+      <PageHeader title="Dashboard" description={me?.tenant.name ?? "Auris Control Panel"} />
+
+      {awaitingNumber && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+          <p className="font-medium">Your phone number isn&apos;t active yet</p>
+          <p className="mt-1 text-muted-foreground">
+            {me.properties.length === 0
+              ? "No hotels have synced from Apaleo yet. Reconnect your Apaleo account if this persists."
+              : "Get in touch and we'll assign a number to your hotel — until then the agent can't take calls, but you can add FAQs and try it in Chat."}
+          </p>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard icon={Phone} value={stats?.total_calls ?? "—"} label="Total Calls" />

@@ -1,7 +1,7 @@
 [project]
 name = "auris"
 version = "0.1.0"
-description = "Finance AI voice agent: Pipecat + Twilio + Postgres/pgvector"
+description = "Multi-tenant AI voice receptionist for hotels (Apaleo Store app)"
 requires-python = ">=3.12"
 readme = "README.md"
 dependencies = [
@@ -19,6 +19,9 @@ dependencies = [
     "groq>=0.11",
     "twilio>=9.3",
     "pipecat-ai[cartesia,deepgram,elevenlabs,groq,silero,websocket]==1.1.0",
+    "alembic>=1.18.5",
+    "pyjwt[crypto]>=2.9",
+    "cryptography>=43",
 ]
 
 [dependency-groups]
@@ -26,6 +29,7 @@ dev = [
     "ruff>=0.7",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
+    "respx>=0.23.1",
 ]
 
 [tool.ruff]
@@ -38,6 +42,9 @@ ignore = ["E501", "B008"]  # B008: FastAPI Depends() in defaults is idiomatic
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# The project isn't installed as a package (see [tool.uv] below), so the repo root
+# has to be importable for `backend.app.*` and `tests.*` to resolve.
+pythonpath = ["."]
 
 [tool.uv]
 package = false

@@ -5,10 +5,20 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 
-from .api.routes import bookings, calls, chat, faqs, health, outbound, telnyx, twilio
+from .api.routes import (
+    auth,
+    bookings,
+    calls,
+    chat,
+    faqs,
+    health,
+    operator,
+    outbound,
+    telnyx,
+    twilio,
+)
 from .config import get_settings
-from .database import init_db
-from .services.faq_seed import seed_faqs_if_needed
+from .database import assert_app_role
 
 # Route loguru writes through a background thread so log I/O can't stall the
 # voice pipeline's audio/LLM hot path. Default sink writes stderr synchronously.
@@ -33,40 +43,45 @@ logger.add(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await init_db()
-    # Bootstrap FAQ retrieval on an empty DB. Logged to stderr (docker logs) so
-    # it's monitorable; failures (e.g. OpenAI hiccup) are logged but never block
-    # startup — the app still serves, retrieval just stays empty until re-seeded.
-    try:
-        await seed_faqs_if_needed()
-    except Exception:
-        logger.exception("FAQ auto-seed failed — retrieval degraded until seeded")
+    # Fail fast on a configuration that would serve tenants insecurely, before any
+    # request is accepted.
+    get_settings().require_production_secrets()
+    # Schema is Alembic's job (`alembic upgrade head`), not the app's. All the app
+    # checks at boot is that it connects as a role row-level security applies to.
+    await assert_app_role()
     yield
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
-        title="Auris — Finance AI Voice Agent",
+        title="Auris — AI voice receptionist for hotels",
         version="0.1.0",
         description=(
-            "Inbound Twilio calls flow through a Pipecat voice pipeline; the "
-            "LLM self-routes via tool selection (pgvector-retrieved FAQs vs the "
-            "submit_booking tool). The /chat HTTP API exposes the same agent "
-            "over text with persistent sessions for testing and admin use."
+            "Multi-tenant AI receptionist distributed through the Apaleo Store. "
+            "Hoteliers sign in with Apaleo; each hotel gets its own phone number, "
+            "FAQs, voice, and facts. Inbound calls are routed by the dialed number "
+            "through a Pipecat voice pipeline, and /chat exposes the same agent "
+            "over text for testing."
         ),
         lifespan=lifespan,
     )
 
+    # The only browser origin is the admin panel. The previous allowlist named this
+    # backend's own URL, which is not an origin any browser sends, and fell back to
+    # "*" locally — a wildcard that a credentialed request must never be granted now
+    # that authentication rides in a cookie.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"] if settings.app_env == "local" else [settings.backend_url],
+        allow_origins=[settings.panel_base_url],
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Property-Id"],
     )
 
     app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(operator.router)
     app.include_router(faqs.router)
     app.include_router(twilio.router)
     app.include_router(telnyx.router)

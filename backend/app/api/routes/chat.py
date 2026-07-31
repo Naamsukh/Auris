@@ -7,13 +7,15 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...database import get_db
+from ...security import CurrentProperty, TenantDb, require_session
 from ...services import chat_service
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/chat", tags=["chat"])
+# Chat exercises the same agent as a phone call, over one hotel's own FAQs and
+# writing that hotel's bookings. It used to be reachable with no credential at
+# all; the whole router now requires a session.
+router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[Depends(require_session)])
 
 
 # ---- response shapes --------------------------------------------------------
@@ -72,8 +74,8 @@ class TurnResponse(BaseModel):
 
 
 @router.post("/sessions", response_model=SessionOut, summary="Start a new chat session")
-async def create_session(db: AsyncSession = Depends(get_db)) -> SessionOut:
-    session = await chat_service.create_session(db)
+async def create_session(db: TenantDb, prop: CurrentProperty) -> SessionOut:
+    session = await chat_service.create_session(db, prop)
     return SessionOut.model_validate(session, from_attributes=True)
 
 
@@ -83,9 +85,9 @@ async def create_session(db: AsyncSession = Depends(get_db)) -> SessionOut:
     summary="List recent chat sessions",
 )
 async def list_sessions(
-    limit: int = 50, db: AsyncSession = Depends(get_db)
+    db: TenantDb, prop: CurrentProperty, limit: int = 50
 ) -> list[SessionListItem]:
-    rows = await chat_service.list_sessions(db, limit=limit)
+    rows = await chat_service.list_sessions(db, prop, limit=limit)
     return [
         SessionListItem(
             id=s.id,
@@ -103,14 +105,12 @@ async def list_sessions(
     response_model=SessionDetail,
     summary="Get a chat session with all its messages",
 )
-async def get_session(
-    session_id: int, db: AsyncSession = Depends(get_db)
-) -> SessionDetail:
+async def get_session(session_id: int, db: TenantDb, prop: CurrentProperty) -> SessionDetail:
     try:
-        session = await chat_service.get_session(db, session_id)
+        session = await chat_service.get_session(db, session_id, prop)
     except chat_service.SessionNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
-    messages = await chat_service.get_messages(db, session_id)
+    messages = await chat_service.get_messages(db, session_id, prop)
     return SessionDetail(
         session=SessionOut.model_validate(session, from_attributes=True),
         messages=[MessageOut.from_model(m) for m in messages],
@@ -125,10 +125,11 @@ async def get_session(
 async def post_message(
     session_id: int,
     body: PostMessageBody,
-    db: AsyncSession = Depends(get_db),
+    db: TenantDb,
+    prop: CurrentProperty,
 ) -> TurnResponse:
     try:
-        result = await chat_service.post_user_message(db, session_id, body.content)
+        result = await chat_service.post_user_message(db, session_id, body.content, prop)
     except chat_service.SessionNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except chat_service.SessionClosedError as e:
@@ -154,11 +155,12 @@ async def post_message(
 async def post_message_stream(
     session_id: int,
     body: PostMessageBody,
-    db: AsyncSession = Depends(get_db),
+    db: TenantDb,
+    prop: CurrentProperty,
 ) -> StreamingResponse:
     async def event_source():
         try:
-            async for event in chat_service.stream_turn(db, session_id, body.content):
+            async for event in chat_service.stream_turn(db, session_id, body.content, prop):
                 yield f"event: {event['event']}\ndata: {json.dumps(event['data'])}\n\n"
         except (chat_service.SessionNotFoundError, chat_service.SessionClosedError) as e:
             yield f"event: error\ndata: {json.dumps({'message': str(e)})}\n\n"
@@ -183,11 +185,9 @@ async def post_message_stream(
     response_model=SessionOut,
     summary="End a chat session",
 )
-async def close_session(
-    session_id: int, db: AsyncSession = Depends(get_db)
-) -> SessionOut:
+async def close_session(session_id: int, db: TenantDb, prop: CurrentProperty) -> SessionOut:
     try:
-        session = await chat_service.close_session(db, session_id)
+        session = await chat_service.close_session(db, session_id, prop)
     except chat_service.SessionNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     return SessionOut.model_validate(session, from_attributes=True)

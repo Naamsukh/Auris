@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -53,7 +54,9 @@ from ..agents.booking_agent import persist_booking
 from ..agents.llm_client import api_key_for, model_for, voice_provider
 from ..config import get_settings
 from ..personalities import TTSProvider, get_personality
+from ..services.call_routing import RoutedProperty
 from ..services.faq_retrieval import get_faq_retrieval_service
+from ..tenancy import current_tenant_id
 from .call_persistence import finalize_call, record_call_start, serialize_caller_context
 from .processors import (
     ContextTrimmer,
@@ -65,10 +68,47 @@ from .processors import (
 from .prompts import build_voice_system, render_memory, update_caller_memory
 
 
+@dataclass(frozen=True)
+class CallContext:
+    """Everything the pipeline knows about a call before a word is spoken.
+
+    Assembled by the webhook from a verified call token plus the property row, so
+    nothing here came from a query parameter a caller could set. `property` holds
+    the hotel's voice, name, and facts; `expected_call_sid` is checked against the
+    id the provider announces, which is what makes a leaked stream URL useless on
+    its own.
+    """
+
+    tenant_id: uuid.UUID
+    property_id: uuid.UUID
+    property: RoutedProperty
+    direction: str
+    expected_call_sid: str | None
+    peer: str | None
+    # Set only for test calls placed from the panel, where the operator picked a
+    # voice for this call. Inbound calls always use the hotel's configured one.
+    personality: str | None = None
+
+    def matches_provider_call(self, provider_call_sid: str) -> bool:
+        """Does the connected call match the one this token was minted for?
+
+        An outbound token carries no id — the provider assigns it after the call
+        is created — so those pass on their five-minute life and single use alone.
+        """
+        if not self.expected_call_sid:
+            return True
+        if not provider_call_sid or provider_call_sid == "unknown":
+            # The provider didn't name the call (Telnyx sometimes doesn't). The
+            # token still had to be signed by us and unspent, so allow it.
+            return True
+        return self.expected_call_sid == provider_call_sid
+
+
 async def run_voice_pipeline(
     websocket: WebSocket,
     provider: Literal["twilio", "telnyx"] = "twilio",
-    personality_key: str | None = None,
+    *,
+    ctx: CallContext,
 ) -> None:
     """Tag the whole call with a short unique id, then build and run it.
 
@@ -81,23 +121,28 @@ async def run_voice_pipeline(
     """
     call_id = uuid.uuid4().hex[:8]
     with logger.contextualize(call_id=call_id):
-        await _run_voice_pipeline(websocket, provider, personality_key, call_id)
+        # Every database write for this call belongs to one tenant; setting it here
+        # covers the pipeline's own sessions and every task it spawns.
+        token = current_tenant_id.set(ctx.tenant_id)
+        try:
+            await _run_voice_pipeline(websocket, provider, ctx, call_id)
+        finally:
+            current_tenant_id.reset(token)
 
 
 async def _run_voice_pipeline(
     websocket: WebSocket,
     provider: Literal["twilio", "telnyx"],
-    personality_key: str | None,
+    ctx: CallContext,
     call_id: str,
 ) -> None:
     """Build and run the Pipecat pipeline for a single call.
 
     `provider` selects how the WS handshake is parsed and which Pipecat
-    serializer is used. `personality_key` selects the voice/name (resolved via
-    `get_personality`, falling back to the default for unknown/missing keys).
+    serializer is used. The voice comes from the hotel's own configuration.
     """
     settings = get_settings()
-    persona = get_personality(personality_key)
+    persona = get_personality(ctx.personality or ctx.property.personality_key)
 
     # -------------------------------------------------------------------------
     # WebSocket handshake — wait for provider "start" event to get call ids
@@ -106,15 +151,18 @@ async def _run_voice_pipeline(
     # stream/call metadata. The field names differ between providers, so we
     # branch on `provider` to extract the right ids.
 
-    qp = websocket.query_params
-    qp_cid = qp.get("cid")
-    qp_peer = qp.get("peer")
-    direction = qp.get("direction", "inbound")
+    # Nothing is read from the query string: it carried a token, which the route
+    # already verified, and its claims are in `ctx`.
+    direction = ctx.direction
 
-    call_sid = "unknown"
-    caller_number: str | None = None
+    call_sid = ctx.expected_call_sid or "unknown"
+    caller_number: str | None = ctx.peer
     stream_sid = ""
     call_control_id = ""  # telnyx-only
+    # What the provider itself reports in its `start` event, kept separate from the
+    # token's claims so the two can be compared rather than conflated.
+    provider_call_sid = ""
+    provider_caller_number: str | None = None
     inbound_encoding = "PCMU"
     outbound_encoding = "PCMU"
 
@@ -125,39 +173,63 @@ async def _run_voice_pipeline(
             continue
         start = data.get("start", {})
         if provider == "twilio":
-            call_sid = start.get("callSid", "unknown")
-            caller_number = start.get("customParameters", {}).get("From")
+            provider_call_sid = start.get("callSid", "unknown")
+            provider_caller_number = start.get("customParameters", {}).get("From")
             stream_sid = start.get("streamSid", "")
         else:  # telnyx
             call_control_id = start.get("call_control_id", "")
-            call_sid = call_control_id or "unknown"
-            caller_number = start.get("from") or start.get("From")
+            provider_call_sid = call_control_id or "unknown"
+            provider_caller_number = start.get("from") or start.get("From")
             stream_sid = data.get("stream_id") or start.get("stream_id", "")
             media_format = start.get("media_format", {}) or {}
             outbound_encoding = media_format.get("encoding", "PCMU")  # decode what Telnyx sends us
-            inbound_encoding = "PCMU"  # always send PCMU to Telnyx (matches pipecat official example)
+            inbound_encoding = (
+                "PCMU"  # always send PCMU to Telnyx (matches pipecat official example)
+            )
             logger.info(
                 "Telnyx start | stream_id={!r} | call_control_id={!r} | encoding={!r}",
-                stream_sid, call_control_id, inbound_encoding,
+                stream_sid,
+                call_control_id,
+                inbound_encoding,
             )
 
-    # Webhook-forwarded ?cid= is preferred since the Telnyx start event often
-    # omits the call id. Always use the provider's own id, never a synthetic one.
-    if qp_cid:
-        call_sid = qp_cid
-    if qp_peer:
-        caller_number = qp_peer
+    # The token names the call it was minted for; the provider announces the call
+    # it actually connected. They must agree, or this is a replay of a stream URL
+    # that leaked from TwiML, a provider console, or a log.
+    if not ctx.matches_provider_call(provider_call_sid):
+        logger.warning("closing a stream whose token was minted for a different call")
+        raise PermissionError("call token does not match the connected call")
+
+    # Prefer the provider's own id once it has announced one; the token's copy is
+    # what the webhook saw, which for Telnyx is sometimes absent.
+    if provider_call_sid and provider_call_sid != "unknown":
+        call_sid = provider_call_sid
+    if provider_caller_number:
+        caller_number = provider_caller_number
+
     if not call_sid or call_sid == "unknown":
         logger.warning(
             "No provider call id captured | provider={} | direction={} — "
-            "recording call_sid='unknown'. Check the webhook is forwarding ?cid=.",
-            provider, direction,
+            "recording call_sid='unknown'.",
+            provider,
+            direction,
         )
     logger.info(
-        "Call identified | provider={} | direction={} | call_sid={} | peer={}",
-        provider, direction, call_sid, caller_number,
+        "Call identified | provider={} | direction={} | call_sid={} | property={}",
+        provider,
+        direction,
+        call_sid,
+        ctx.property_id,
     )
-    await record_call_start(call_sid, call_id, provider, direction, caller_number)
+    await record_call_start(
+        call_sid,
+        call_id,
+        provider,
+        direction,
+        caller_number,
+        tenant_id=ctx.tenant_id,
+        property_id=ctx.property_id,
+    )
 
     # -------------------------------------------------------------------------
     # Transport
@@ -207,7 +279,9 @@ async def _run_voice_pipeline(
 
     logger.info(
         "TTS | personality={} | provider={} | voice={}",
-        persona.key, persona.provider.value, persona.voice_id,
+        persona.key,
+        persona.provider.value,
+        persona.voice_id,
     )
     if persona.provider == TTSProvider.CARTESIA:
         tts = CartesiaTTSService(
@@ -246,9 +320,7 @@ async def _run_voice_pipeline(
     llm_extra: dict = {}
     if "gpt-oss" in llm_model:
         llm_extra["reasoning_effort"] = settings.groq_reasoning_effort
-    llm_service_cls = (
-        CerebrasLLMService if provider == "cerebras" else GroqLLMService
-    )
+    llm_service_cls = CerebrasLLMService if provider == "cerebras" else GroqLLMService
     llm = llm_service_cls(
         api_key=api_key_for(provider),
         settings=llm_service_cls.Settings(
@@ -327,12 +399,10 @@ async def _run_voice_pipeline(
     memory_msg = {"role": "system", "content": render_memory("")}
     context = LLMContext(
         messages=[
-            {"role": "system", "content": build_voice_system(persona.name)},
+            {"role": "system", "content": build_voice_system(persona.name, ctx.property)},
             memory_msg,
         ],
-        tools=ToolsSchema(
-            standard_tools=[submit_booking_schema, remember_schema, end_call_schema]
-        ),
+        tools=ToolsSchema(standard_tools=[submit_booking_schema, remember_schema, end_call_schema]),
     )
 
     # Deepgram Flux broadcasts UserStartedSpeakingFrame / UserStoppedSpeakingFrame
@@ -377,6 +447,8 @@ async def _run_voice_pipeline(
                 args["name"],
                 requested_dt,
                 args["reason"],
+                tenant_id=ctx.tenant_id,
+                property_id=ctx.property_id,
                 caller_phone=caller_number,
                 call_sid=call_sid,
             )
@@ -384,10 +456,7 @@ async def _run_voice_pipeline(
             # re-run. Re-running the model here to verbalize the result is what
             # let gpt-oss degenerate into garbled token bursts (ellipsis/dots
             # streamed straight to TTS); a fixed string can't glitch.
-            speak = (
-                f"Booked. Confirmation number {booking_id}. "
-                "Anything else I can help you with?"
-            )
+            speak = f"Booked. Confirmation number {booking_id}. Anything else I can help you with?"
             await params.llm.push_frame(TTSSpeakFrame(speak))
             await params.result_callback(
                 {"ok": True, "booking_id": booking_id},
@@ -403,10 +472,16 @@ async def _run_voice_pipeline(
     # -------------------------------------------------------------------------
     # Processors + pipeline assembly
     # -------------------------------------------------------------------------
-    faq_injector = FaqContextInjector(get_faq_retrieval_service(), context, top_k=5)
+    faq_injector = FaqContextInjector(
+        get_faq_retrieval_service(),
+        context,
+        tenant_id=ctx.tenant_id,
+        property_id=ctx.property_id,
+        top_k=5,
+    )
     context_trimmer = ContextTrimmer(context, keep_recent=12)
-    transcript_recorder = TranscriptRecorder(call_sid, caller_number)
-    idle_handler = UserIdleHandler(idle_timeout=5.0, max_idle_count=3)
+    transcript_recorder = TranscriptRecorder(call_sid, caller_number, tenant_id=ctx.tenant_id)
+    idle_handler = UserIdleHandler(idle_timeout=5.0, max_idle_count=3, hotel_name=ctx.property.name)
 
     async def _end_call_handler(params):  # type: ignore[no-untyped-def]
         # Speak a short sign-off, then flag the call for termination. The idle
@@ -414,7 +489,7 @@ async def _run_voice_pipeline(
         # goodbye is heard in full. run_llm=False keeps the model from emitting
         # a competing goodbye (same rationale as submit_booking).
         await params.llm.push_frame(
-            TTSSpeakFrame("Thanks for calling Auris Finance Limited. Take care — goodbye!")
+            TTSSpeakFrame(f"Thanks for calling {ctx.property.name}. Take care — goodbye!")
         )
         idle_handler.request_end()
         await params.result_callback(
@@ -461,9 +536,9 @@ async def _run_voice_pipeline(
         await task.queue_frames(
             [
                 TTSSpeakFrame(
-                    "Hi there, thanks so much for calling Auris Finance Limited! "
+                    f"Hi there, thanks so much for calling {ctx.property.name}! "
                     f"This is {persona.name} — I'd be happy to answer any questions "
-                    "about us, or help you book a meeting. How can I help you today?"
+                    "about the hotel, or help with your stay. How can I help you today?"
                 )
             ]
         )
@@ -471,10 +546,8 @@ async def _run_voice_pipeline(
     @transport.event_handler("on_client_disconnected")
     async def _on_disconnect(_transport, _client):  # type: ignore[no-untyped-def]
         try:
-            snapshot = (
-                memory_state["text"].strip() or serialize_caller_context(context.messages)
-            )
-            await finalize_call(call_sid, snapshot)
+            snapshot = memory_state["text"].strip() or serialize_caller_context(context.messages)
+            await finalize_call(call_sid, snapshot, tenant_id=ctx.tenant_id)
         except Exception:  # noqa: BLE001
             logger.exception("Failed to finalize call on disconnect")
 

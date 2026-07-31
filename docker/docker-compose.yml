@@ -10,6 +10,10 @@ services:
       POSTGRES_DB: auris
     volumes:
       - auris-pgdata:/var/lib/postgresql/data
+      # Creates the auris_app / auris_operator runtime roles. Postgres only runs
+      # these scripts when the data directory is empty, so `make db-reset` is the
+      # way to re-apply them.
+      - ./initdb:/docker-entrypoint-initdb.d:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U auris -d auris"]
@@ -26,9 +30,16 @@ services:
     env_file:
       - ../.env
     environment:
-      # Postgres over the compose network (host = service name `db`). This
-      # overrides any DATABASE_URL in ../.env, so the app always uses Postgres.
-      - DATABASE_URL=postgresql+asyncpg://auris:auris@db:5432/auris
+      # Postgres over the compose network (host = service name `db`). These
+      # override any values in ../.env, so the app always uses Postgres with the
+      # right role per connection: app role at runtime, owner for migrations.
+      - DATABASE_URL=postgresql+asyncpg://auris_app:auris_app@db:5432/auris
+      - OPERATOR_DATABASE_URL=postgresql+asyncpg://auris_operator:auris_operator@db:5432/auris
+      - MIGRATIONS_DATABASE_URL=postgresql+asyncpg://auris:auris@db:5432/auris
+    # Migrations run as the owner before the app boots as the app role.
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/backend"
     ports:
       - "8000:8000"
     volumes:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -21,6 +22,7 @@ from pipecat.pipeline.task import PipelineTask
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from ..logging_utils import summarize_text
 from .call_persistence import record_transcript
 
 # Header prefix that marks an injected "retrieved context" system message.
@@ -50,11 +52,22 @@ class FaqContextInjector(FrameProcessor):
     )
 
     def __init__(
-        self, retrieval_service, context: LLMContext, top_k: int = 5, keep_last: int = 2
+        self,
+        retrieval_service,
+        context: LLMContext,
+        *,
+        tenant_id: uuid.UUID,
+        property_id: uuid.UUID,
+        top_k: int = 5,
+        keep_last: int = 2,
     ) -> None:
         super().__init__()
         self._retrieval_service = retrieval_service
         self._context = context
+        # Retrieval is scoped to the hotel the caller actually reached: without
+        # this, one hotel's answers would be read out to another's guests.
+        self._tenant_id = tenant_id
+        self._property_id = property_id
         self._top_k = top_k
         self._keep_last = keep_last
 
@@ -100,16 +113,30 @@ class FaqContextInjector(FrameProcessor):
         ):
             user_text = frame.text.strip()
             if self._last_turn_was_booking_slot():
-                logger.info("FAQ retrieval skipped (booking slot turn) | query={!r}", user_text)
+                logger.info(
+                    "FAQ retrieval skipped (booking slot turn) | query={}",
+                    summarize_text(user_text),
+                )
             else:
                 try:
-                    snippets = await self._retrieval_service.query(user_text, top_k=self._top_k)
+                    snippets = await self._retrieval_service.query(
+                        user_text,
+                        tenant_id=self._tenant_id,
+                        property_id=self._property_id,
+                        top_k=self._top_k,
+                    )
                 except Exception as e:  # noqa: BLE001
                     logger.warning("FAQ retrieval query failed: {}", e)
                     snippets = []
-                logger.info("FAQ retrieval | query={!r} | hits={}", user_text, len(snippets))
-                for i, s in enumerate(snippets, 1):
-                    logger.info("  [{}] {}", i, s.replace("\n", " | ")[:300])
+                logger.info(
+                    "FAQ retrieval | query={} | hits={}",
+                    summarize_text(user_text),
+                    len(snippets),
+                )
+                for i, snippet in enumerate(snippets, 1):
+                    # Retrieved answers are the hotel's own content — useful when
+                    # debugging retrieval, not something routine logs should retain.
+                    logger.debug("  [{}] {}", i, snippet.replace("\n", " | ")[:300])
                 if snippets:
                     self._prune_old_retrieved()
                     ctx = RETRIEVED_PREFIX + "\n" + "\n---\n".join(snippets)
@@ -122,15 +149,20 @@ class FaqContextInjector(FrameProcessor):
 
 
 class STTDebugLogger(FrameProcessor):
-    """Logs every TranscriptionFrame the STT emits for debugging empty/missing transcripts."""
+    """Logs the shape of every TranscriptionFrame, for debugging empty transcripts.
+
+    Reports length rather than content: the point is to see whether the STT
+    produced anything, and quoting a guest's words into the logs to answer that
+    would put every conversation in a place logs get shipped and retained.
+    """
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if "Transcription" in type(frame).__name__:
             logger.info(
-                "STT frame | type={} | text={!r} | confidence={}",
+                "STT frame | type={} | text={} | confidence={}",
                 type(frame).__name__,
-                getattr(frame, "text", None),
+                summarize_text(getattr(frame, "text", None)),
                 getattr(frame, "confidence", None),
             )
         await self.push_frame(frame, direction)
@@ -144,10 +176,11 @@ class TranscriptRecorder(FrameProcessor):
     an "[interrupted]" suffix so partial utterances are identifiable.
     """
 
-    def __init__(self, call_sid: str, caller_number: str | None) -> None:
+    def __init__(self, call_sid: str, caller_number: str | None, *, tenant_id: uuid.UUID) -> None:
         super().__init__()
         self._call_sid = call_sid
         self._caller_number = caller_number
+        self._tenant_id = tenant_id
         self._bot_buffer: list[str] = []
         self._bot_interrupted = False
 
@@ -161,7 +194,13 @@ class TranscriptRecorder(FrameProcessor):
             text = f"{text} [interrupted]"
         self._bot_interrupted = False
         asyncio.create_task(
-            record_transcript(self._call_sid, "assistant", text, self._caller_number)
+            record_transcript(
+                self._call_sid,
+                "assistant",
+                text,
+                self._caller_number,
+                tenant_id=self._tenant_id,
+            )
         )
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -170,7 +209,13 @@ class TranscriptRecorder(FrameProcessor):
             text = (getattr(frame, "text", "") or "").strip()
             if text:
                 asyncio.create_task(
-                    record_transcript(self._call_sid, "user", text, self._caller_number)
+                    record_transcript(
+                        self._call_sid,
+                        "user",
+                        text,
+                        self._caller_number,
+                        tenant_id=self._tenant_id,
+                    )
                 )
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._bot_buffer = []
@@ -234,13 +279,16 @@ class UserIdleHandler(FrameProcessor):
         "I'm still here — is there anything else I can help you with?",
         "Just checking — are you still there?",
     )
-    _GOODBYE = (
-        "Thank you so much for calling Auris Finance Limited. "
+    _GOODBYE_TEMPLATE = (
+        "Thank you so much for calling {hotel_name}. "
         "It was great chatting with you — have a wonderful day, goodbye!"
     )
 
-    def __init__(self, idle_timeout: float = 5.0, max_idle_count: int = 3) -> None:
+    def __init__(
+        self, idle_timeout: float = 5.0, max_idle_count: int = 3, *, hotel_name: str = "us"
+    ) -> None:
         super().__init__()
+        self._goodbye = self._GOODBYE_TEMPLATE.format(hotel_name=hotel_name)
         self._idle_timeout = idle_timeout
         self._max_idle_count = max_idle_count
         self._idle_count = 0
@@ -289,7 +337,7 @@ class UserIdleHandler(FrameProcessor):
             return
         if self._idle_count >= self._max_idle_count:
             self._ending = True
-            await self._task.queue_frames([TTSSpeakFrame(self._GOODBYE)])
+            await self._task.queue_frames([TTSSpeakFrame(self._goodbye)])
         else:
             prompt = self._PROMPTS[self._idle_count - 1]
             await self._task.queue_frames([TTSSpeakFrame(prompt)])
