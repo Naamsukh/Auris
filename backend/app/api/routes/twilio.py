@@ -97,6 +97,7 @@ async def twilio_stream(websocket: WebSocket) -> None:
                 direction=claims.direction,
                 expected_call_sid=claims.call_sid,
                 peer=claims.peer,
+                personality=claims.personality,
             ),
         )
     except WebSocketDisconnect:

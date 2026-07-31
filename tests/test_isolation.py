@@ -396,3 +396,57 @@ async def test_a_chat_turn_survives_its_mid_turn_commits(api, two_hotels, monkey
     body = turn.json()
     assert body["user_message"]["content"] == "When can I check in?"
     assert body["assistant_message"]["content"] == "Check-in is at 3pm."
+
+
+async def test_the_streaming_chat_turn_persists_its_reply(api, two_hotels, monkeypatch):
+    """The SSE path must still be inside the tenant's scope while it streams.
+
+    Its database writes happen while the response body is being produced, which is
+    after the endpoint function has returned. If the tenant context were tied to
+    the endpoint call rather than the request, those writes would land in an
+    unstamped transaction and row-level security would refuse them — the guest
+    would see tokens stream by and the conversation would not be saved.
+    """
+    alpha, _ = two_hotels
+    headers = headers_for(alpha["tenant_id"], alpha["property_id"])
+
+    async def fake_embed(_text: str) -> list[float]:
+        return [0.05] * 1536
+
+    async def fake_stream(**_kwargs):
+        class _Delta:
+            content = "Breakfast runs until 10:30."
+            tool_calls = None
+
+        class _Choice:
+            delta = _Delta()
+            finish_reason = "stop"
+
+        class _Chunk:
+            choices = [_Choice()]
+
+        async def _gen():
+            yield _Chunk()
+
+        return _gen()
+
+    monkeypatch.setattr("backend.app.services.faq_retrieval.embed_text", fake_embed, raising=False)
+    monkeypatch.setattr("backend.app.services.chat_service.create_chat_completion", fake_stream)
+
+    session_id = (await api.post("/chat/sessions", headers=headers)).json()["id"]
+    async with api.stream(
+        "POST",
+        f"/chat/sessions/{session_id}/messages/stream",
+        headers=headers,
+        json={"content": "When does breakfast end?"},
+    ) as response:
+        assert response.status_code == 200
+        body = "".join([chunk async for chunk in response.aiter_text()])
+
+    assert "event: error" not in body, f"stream reported an error: {body}"
+    assert "event: done" in body
+
+    # The reply must be readable back, which only happens if the write succeeded.
+    detail = await api.get(f"/chat/sessions/{session_id}", headers=headers)
+    roles = [m["role"] for m in detail.json()["messages"]]
+    assert roles == ["user", "assistant"], f"turn was not persisted: {detail.json()}"

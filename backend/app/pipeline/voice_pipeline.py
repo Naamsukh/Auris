@@ -85,6 +85,9 @@ class CallContext:
     direction: str
     expected_call_sid: str | None
     peer: str | None
+    # Set only for test calls placed from the panel, where the operator picked a
+    # voice for this call. Inbound calls always use the hotel's configured one.
+    personality: str | None = None
 
     def matches_provider_call(self, provider_call_sid: str) -> bool:
         """Does the connected call match the one this token was minted for?
@@ -139,7 +142,7 @@ async def _run_voice_pipeline(
     serializer is used. The voice comes from the hotel's own configuration.
     """
     settings = get_settings()
-    persona = get_personality(ctx.property.personality_key)
+    persona = get_personality(ctx.personality or ctx.property.personality_key)
 
     # -------------------------------------------------------------------------
     # WebSocket handshake — wait for provider "start" event to get call ids

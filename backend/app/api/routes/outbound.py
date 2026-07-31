@@ -72,7 +72,9 @@ async def outbound(payload: OutboundCallRequest, prop: CurrentProperty) -> dict:
 
     placer = place_telnyx_call if payload.provider == "telnyx" else place_twilio_call
     try:
-        call_sid = await placer(payload.to_number, payload.personality)
+        # The property decides which number to dial from; the requested voice is
+        # an override for this one test call, carried inside the signed token.
+        call_sid = await placer(payload.to_number, prop, personality=payload.personality)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from e
     return {"call_sid": call_sid, "provider": payload.provider, "personality": payload.personality}

@@ -47,6 +47,15 @@ async def api(app_sessions):
         yield client
 
 
+def headers_for(tenant_id: uuid.UUID, property_id: uuid.UUID) -> dict[str, str]:
+    from backend.app.services import session_tokens
+
+    return {
+        "Authorization": f"Bearer {session_tokens.issue(tenant_id, 'user-1')}",
+        "X-Property-Id": str(property_id),
+    }
+
+
 def twilio_signature(url: str, form: dict[str, str]) -> str:
     payload = url + "".join(f"{k}{form[k]}" for k in sorted(form))
     digest = hmac.new(TWILIO_AUTH_TOKEN.encode(), payload.encode(), hashlib.sha1).digest()
@@ -244,3 +253,162 @@ def test_a_token_for_the_connected_call_is_accepted():
 def test_an_outbound_token_has_no_call_to_bind_to():
     """Twilio assigns the id after the call is created, so there is nothing to compare."""
     assert _context_for(None).matches_provider_call("CA-anything") is True
+
+
+# ----- outbound calls -----
+
+
+async def test_outbound_dials_from_the_hotels_own_number(api, make_tenant, monkeypatch):
+    """A test call must go out on the hotel's own number, carrying a call token.
+
+    This is the whole outbound path: the endpoint has to hand the placer the
+    property, not just a voice name, or nothing can resolve which number to dial
+    from.
+    """
+    from backend.app.services import twilio_service
+
+    tenant_id, property_id = await make_tenant(phone_number="+15550100030")
+    placed: dict[str, str] = {}
+
+    class _FakeCalls:
+        @staticmethod
+        def create(*, to: str, from_: str, twiml: str):
+            placed.update(to=to, from_=from_, twiml=twiml)
+            return type("Call", (), {"sid": "CA-outbound-1"})()
+
+    monkeypatch.setattr(
+        twilio_service, "_client", lambda: type("Client", (), {"calls": _FakeCalls()})()
+    )
+
+    response = await api.post(
+        "/outbound",
+        headers=headers_for(tenant_id, property_id),
+        json={"to_number": "+15559998888", "provider": "twilio"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["call_sid"] == "CA-outbound-1"
+    assert placed["from_"] == "+15550100030"
+    assert placed["to"] == "+15559998888"
+    assert "token=" in placed["twiml"]
+
+    token = placed["twiml"].split("token=")[1].split('"')[0]
+    claims = call_tokens.verify(token)
+    assert claims.tenant_id == tenant_id
+    assert claims.property_id == property_id
+    assert claims.direction == "outbound"
+
+
+async def test_outbound_is_refused_before_a_number_is_assigned(api, make_tenant):
+    tenant_id, property_id = await make_tenant()  # no phone number yet
+
+    response = await api.post(
+        "/outbound",
+        headers=headers_for(tenant_id, property_id),
+        json={"to_number": "+15559998888", "provider": "twilio"},
+    )
+    assert response.status_code == 409
+
+
+async def test_outbound_honours_the_chosen_voice(api, make_tenant, monkeypatch):
+    """The panel offers a voice per test call, so the request must be able to set it.
+
+    Safe because it travels inside the signed token rather than as a query
+    parameter anyone could rewrite.
+    """
+    from backend.app.services import twilio_service
+
+    tenant_id, property_id = await make_tenant(phone_number="+15550100031")
+    placed: dict[str, str] = {}
+
+    class _FakeCalls:
+        @staticmethod
+        def create(*, to: str, from_: str, twiml: str):
+            placed.update(twiml=twiml)
+            return type("Call", (), {"sid": "CA-outbound-2"})()
+
+    monkeypatch.setattr(
+        twilio_service, "_client", lambda: type("Client", (), {"calls": _FakeCalls()})()
+    )
+
+    response = await api.post(
+        "/outbound",
+        headers=headers_for(tenant_id, property_id),
+        json={"to_number": "+15559998888", "provider": "twilio", "personality": "kylee"},
+    )
+    assert response.status_code == 200, response.text
+
+    token = placed["twiml"].split("token=")[1].split('"')[0]
+    assert call_tokens.verify(token).personality == "kylee"
+
+
+# ----- Telnyx outbound answer URL -----
+
+
+async def test_telnyx_answer_url_can_pass_our_own_verification(make_tenant, monkeypatch):
+    """The answer webhook must accept the URL the outbound placer built.
+
+    TeXML applications aren't signature-signed, so verification falls back to a
+    secret in the URL — and an answer URL without it is refused by our own check,
+    leaving the call connected to nothing.
+    """
+    import httpx
+
+    from backend.app.config import get_settings
+    from backend.app.models.tenant import Property
+    from backend.app.services import telnyx_service, webhook_signatures
+
+    monkeypatch.setenv("TELNYX_API_KEY", "telnyx-test-key")
+    monkeypatch.setenv("TELNYX_CONNECTION_ID", "texml-app-1")
+    monkeypatch.setenv("TELNYX_WEBSOCKET_URL", "wss://calls.auris.test")
+    monkeypatch.setenv("TELNYX_PUBLIC_KEY", "")
+    monkeypatch.setenv("TELNYX_WEBHOOK_SECRET", "webhook-shared-secret")
+    get_settings.cache_clear()
+
+    tenant_id, property_id = await make_tenant(phone_number="+15550100040")
+    prop = Property(
+        id=property_id,
+        tenant_id=tenant_id,
+        apaleo_property_id="BER",
+        name="Test Hotel",
+        phone_number="+15550100040",
+        provider="telnyx",
+    )
+
+    sent: dict[str, str] = {}
+
+    class _FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def raise_for_status() -> None:
+            return None
+
+        @staticmethod
+        def json() -> dict:
+            return {"data": {"call_sid": "TX-1"}}
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def post(self, _url, *, headers=None, data=None):
+            sent.update(data or {})
+            return _FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_kwargs: _FakeClient())
+
+    await telnyx_service.place_outbound_call("+15559998888", prop)
+
+    answer_url = sent["Url"]
+    query = httpx.URL(answer_url).params
+    assert query.get("token"), "answer URL carries no call token"
+    assert webhook_signatures.verify_telnyx(
+        raw_body=b"",
+        signature=None,
+        timestamp=None,
+        secret_param=query.get("wh"),
+    ), "our own webhook verification rejects the answer URL we generated"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import urlencode
 from xml.sax.saxutils import escape
 
 import httpx
@@ -51,7 +52,9 @@ def _public_https_base() -> str:
     return base
 
 
-async def place_outbound_call(to_number: str, prop: Property) -> str:
+async def place_outbound_call(
+    to_number: str, prop: Property, *, personality: str | None = None
+) -> str:
     """Dial `to_number` from `prop`'s own number via Telnyx TeXML.
 
     The answer URL carries a call token, which the answer webhook forwards onto
@@ -73,8 +76,16 @@ async def place_outbound_call(to_number: str, prop: Property) -> str:
         property_id=prop.id,
         direction="outbound",
         peer=to_number,
+        personality=personality,
     )
-    answer_url = f"{_public_https_base()}/incoming-call-telnyx?token={token}"
+    # The answer webhook verifies every request that reaches it. TeXML isn't
+    # signature-signed, so when verification falls back to a URL secret the answer
+    # URL has to carry it — otherwise our own check refuses the call we just placed
+    # and the callee is connected to nothing.
+    params = {"token": token}
+    if not s.telnyx_public_key and s.telnyx_webhook_secret:
+        params["wh"] = s.telnyx_webhook_secret
+    answer_url = f"{_public_https_base()}/incoming-call-telnyx?{urlencode(params)}"
     endpoint = f"{TELNYX_API_BASE}/texml/calls/{s.telnyx_connection_id}"
 
     async with httpx.AsyncClient(timeout=20.0) as client:

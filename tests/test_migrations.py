@@ -129,3 +129,57 @@ async def test_operator_role_can_read_and_write(operator_engine, make_tenant):
             )
         ).scalar_one()
         await conn.execute(text("DELETE FROM faqs WHERE id = :id"), {"id": faq_id})
+
+
+# ----- boot-time configuration checks -----
+
+
+def _settings(**overrides):
+    """Settings for a non-local deployment, with everything valid unless overridden."""
+    from backend.app.config import Settings
+
+    valid = {
+        "app_env": "dev",
+        "app_base_url": "https://calls.example",
+        "session_jwt_secret": "s" * 40,
+        "operator_api_key": "o" * 40,
+        "internal_api_key": "i" * 40,
+        "apaleo_client_id": "client-1",
+        "apaleo_client_secret": "secret-value",
+        "token_encryption_key": "a-fernet-key",
+        "operator_database_url": "postgresql+asyncpg://auris_operator:x@db/auris",
+        "_env_file": None,
+    }
+    return Settings(**{**valid, **overrides})
+
+
+def test_a_valid_deployment_boots():
+    _settings().require_production_secrets()
+
+
+def test_local_development_is_exempt():
+    """Otherwise nobody could run the app without provisioning every secret."""
+    from backend.app.config import Settings
+
+    Settings(app_env="local", _env_file=None).require_production_secrets()
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ({"session_jwt_secret": ""}, "SESSION_JWT_SECRET"),
+        ({"session_jwt_secret": "tooshort"}, "SESSION_JWT_SECRET"),
+        ({"operator_api_key": ""}, "OPERATOR_API_KEY"),
+        ({"internal_api_key": ""}, "INTERNAL_API_KEY"),
+        ({"apaleo_client_secret": ""}, "APALEO_CLIENT_SECRET"),
+        ({"apaleo_client_id": ""}, "APALEO_CLIENT_ID"),
+        ({"token_encryption_key": ""}, "TOKEN_ENCRYPTION_KEY"),
+        # Falling back to the app role would make every cross-tenant read empty.
+        ({"operator_database_url": ""}, "OPERATOR_DATABASE_URL"),
+        # Provider signatures are verified against this, so http would be a lie.
+        ({"app_base_url": "http://calls.example"}, "APP_BASE_URL"),
+    ],
+)
+def test_an_insecure_deployment_refuses_to_boot(override, expected):
+    with pytest.raises(RuntimeError, match=expected):
+        _settings(**override).require_production_secrets()

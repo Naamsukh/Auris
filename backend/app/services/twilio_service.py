@@ -41,7 +41,9 @@ def _build_stream_twiml(ws_url: str) -> str:
     )
 
 
-async def place_outbound_call(to_number: str, prop: Property) -> str:
+async def place_outbound_call(
+    to_number: str, prop: Property, *, personality: str | None = None
+) -> str:
     """Dial `to_number` from `prop`'s own number, streaming audio to /ws/twilio.
 
     No public TwiML webhook is needed — Twilio uses the inline `twiml=` we pass
@@ -68,6 +70,7 @@ async def place_outbound_call(to_number: str, prop: Property) -> str:
         property_id=prop.id,
         direction="outbound",
         peer=to_number,
+        personality=personality,
     )
     ws_url = f"{s.twilio_websocket_url.rstrip('/')}/ws/twilio?token={token}"
     twiml = _build_stream_twiml(ws_url)

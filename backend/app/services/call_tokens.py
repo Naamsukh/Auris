@@ -51,6 +51,9 @@ class CallClaims:
     direction: str
     peer: str | None
     jti: str
+    # Overrides the property's configured voice for this one call. Only set for
+    # test calls placed from the panel; inbound calls always use the hotel's own.
+    personality: str | None = None
 
 
 def _secret() -> str:
@@ -67,6 +70,7 @@ def issue(
     direction: str,
     call_sid: str | None = None,
     peer: str | None = None,
+    personality: str | None = None,
 ) -> str:
     """Mint a call token.
 
@@ -88,6 +92,10 @@ def issue(
         claims["call_sid"] = call_sid
     if peer:
         claims["peer"] = peer
+    if personality:
+        # Inside the token rather than on the URL: signed, so it cannot be
+        # rewritten by anyone who sees the stream address.
+        claims["personality"] = personality
     return jwt.encode(claims, _secret(), algorithm=_ALGORITHM)
 
 
@@ -126,6 +134,7 @@ def verify(token: str, *, single_use: bool = True) -> CallClaims:
         direction=str(claims.get("direction") or "inbound"),
         peer=claims.get("peer"),
         jti=jti,
+        personality=claims.get("personality"),
     )
 
 

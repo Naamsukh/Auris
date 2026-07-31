@@ -129,6 +129,12 @@ class Settings(BaseSettings):
 
         if not self.token_encryption_keys:
             problems.append("TOKEN_ENCRYPTION_KEY is not set")
+        if not self.operator_database_url:
+            # Without it, operator sessions fall back to the app role, where the
+            # row-level security policies deny every cross-tenant read — so OAuth
+            # installs and inbound call routing would fail with an empty result
+            # rather than an error.
+            problems.append("OPERATOR_DATABASE_URL is not set")
         if not self.apaleo_client_id:
             problems.append("APALEO_CLIENT_ID is not set")
         if not self.app_base_url.startswith("https://"):
