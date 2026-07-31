@@ -70,6 +70,12 @@ class Settings(BaseSettings):
     telnyx_connection_id: str = ""
     telnyx_phone_number: str = ""
     telnyx_websocket_url: str = ""
+    # Ed25519 public key from the Telnyx portal, used to verify webhook
+    # signatures. TeXML applications aren't signed that way, so a shared secret in
+    # the webhook URL is the documented fallback — weaker, and only used when no
+    # public key is configured.
+    telnyx_public_key: str = ""
+    telnyx_webhook_secret: str = ""
 
     backend_url: str = "http://localhost:8000"
     # Public HTTPS origin of this backend. Provider webhook signatures are computed

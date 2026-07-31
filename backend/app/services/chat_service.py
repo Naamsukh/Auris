@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..agents.booking_agent import SUBMIT_TOOL, persist_booking
 from ..agents.llm_client import create_chat_completion
-from ..agents.prompts import CHAT_SYSTEM
+from ..agents.prompts import build_chat_system
 from ..models import ChatMessage, ChatSession
 from ..models.tenant import Property
 from .faq_retrieval import get_faq_retrieval_service
@@ -147,9 +147,8 @@ def _last_assistant_was_booking_slot(messages: list[ChatMessage]) -> bool:
     return False
 
 
-def _build_system_prompt() -> str:
-    today = datetime.now(UTC).strftime("%A, %B %d, %Y")
-    return CHAT_SYSTEM.format(today=today)
+def _build_system_prompt(prop: Property) -> str:
+    return build_chat_system(prop)
 
 
 def _trim_history(messages: list[ChatMessage]) -> list[dict]:
@@ -233,7 +232,7 @@ async def _prepare_turn(
 
     history_with_user = existing + [user_msg]
 
-    msgs: list[dict] = [{"role": "system", "content": _build_system_prompt()}]
+    msgs: list[dict] = [{"role": "system", "content": _build_system_prompt(prop)}]
 
     retrieval_used = False
     if _last_assistant_was_booking_slot(existing):

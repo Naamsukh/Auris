@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -50,11 +51,22 @@ class FaqContextInjector(FrameProcessor):
     )
 
     def __init__(
-        self, retrieval_service, context: LLMContext, top_k: int = 5, keep_last: int = 2
+        self,
+        retrieval_service,
+        context: LLMContext,
+        *,
+        tenant_id: uuid.UUID,
+        property_id: uuid.UUID,
+        top_k: int = 5,
+        keep_last: int = 2,
     ) -> None:
         super().__init__()
         self._retrieval_service = retrieval_service
         self._context = context
+        # Retrieval is scoped to the hotel the caller actually reached: without
+        # this, one hotel's answers would be read out to another's guests.
+        self._tenant_id = tenant_id
+        self._property_id = property_id
         self._top_k = top_k
         self._keep_last = keep_last
 
@@ -103,7 +115,12 @@ class FaqContextInjector(FrameProcessor):
                 logger.info("FAQ retrieval skipped (booking slot turn) | query={!r}", user_text)
             else:
                 try:
-                    snippets = await self._retrieval_service.query(user_text, top_k=self._top_k)
+                    snippets = await self._retrieval_service.query(
+                        user_text,
+                        tenant_id=self._tenant_id,
+                        property_id=self._property_id,
+                        top_k=self._top_k,
+                    )
                 except Exception as e:  # noqa: BLE001
                     logger.warning("FAQ retrieval query failed: {}", e)
                     snippets = []
@@ -144,10 +161,11 @@ class TranscriptRecorder(FrameProcessor):
     an "[interrupted]" suffix so partial utterances are identifiable.
     """
 
-    def __init__(self, call_sid: str, caller_number: str | None) -> None:
+    def __init__(self, call_sid: str, caller_number: str | None, *, tenant_id: uuid.UUID) -> None:
         super().__init__()
         self._call_sid = call_sid
         self._caller_number = caller_number
+        self._tenant_id = tenant_id
         self._bot_buffer: list[str] = []
         self._bot_interrupted = False
 
@@ -161,7 +179,13 @@ class TranscriptRecorder(FrameProcessor):
             text = f"{text} [interrupted]"
         self._bot_interrupted = False
         asyncio.create_task(
-            record_transcript(self._call_sid, "assistant", text, self._caller_number)
+            record_transcript(
+                self._call_sid,
+                "assistant",
+                text,
+                self._caller_number,
+                tenant_id=self._tenant_id,
+            )
         )
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -170,7 +194,13 @@ class TranscriptRecorder(FrameProcessor):
             text = (getattr(frame, "text", "") or "").strip()
             if text:
                 asyncio.create_task(
-                    record_transcript(self._call_sid, "user", text, self._caller_number)
+                    record_transcript(
+                        self._call_sid,
+                        "user",
+                        text,
+                        self._caller_number,
+                        tenant_id=self._tenant_id,
+                    )
                 )
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._bot_buffer = []

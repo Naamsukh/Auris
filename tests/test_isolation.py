@@ -194,7 +194,9 @@ async def test_session_older_than_the_revocation_watermark_is_rejected(
 async def test_faq_lists_are_disjoint(api, two_hotels):
     alpha, beta = two_hotels
 
-    alpha_faqs = await api.get("/faqs", headers=headers_for(alpha["tenant_id"], alpha["property_id"]))
+    alpha_faqs = await api.get(
+        "/faqs", headers=headers_for(alpha["tenant_id"], alpha["property_id"])
+    )
     beta_faqs = await api.get("/faqs", headers=headers_for(beta["tenant_id"], beta["property_id"]))
 
     assert alpha_faqs.status_code == 200
@@ -344,7 +346,9 @@ async def test_chat_session_of_another_tenant_is_invisible(api, two_hotels):
     beta_session_id = created.json()["id"]
 
     alpha_headers = headers_for(alpha["tenant_id"], alpha["property_id"])
-    assert (await api.get(f"/chat/sessions/{beta_session_id}", headers=alpha_headers)).status_code == 404
+    assert (
+        await api.get(f"/chat/sessions/{beta_session_id}", headers=alpha_headers)
+    ).status_code == 404
     assert (
         await api.post(
             f"/chat/sessions/{beta_session_id}/messages",
@@ -388,12 +392,8 @@ async def test_a_chat_turn_survives_its_mid_turn_commits(api, two_hotels, monkey
         return _Completion()
 
     monkeypatch.setattr("backend.app.services.chat_service.embed_text", fake_embed, raising=False)
-    monkeypatch.setattr(
-        "backend.app.services.faq_retrieval.embed_text", fake_embed, raising=False
-    )
-    monkeypatch.setattr(
-        "backend.app.services.chat_service.create_chat_completion", fake_completion
-    )
+    monkeypatch.setattr("backend.app.services.faq_retrieval.embed_text", fake_embed, raising=False)
+    monkeypatch.setattr("backend.app.services.chat_service.create_chat_completion", fake_completion)
 
     session_id = (await api.post("/chat/sessions", headers=headers)).json()["id"]
     turn = await api.post(

@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import logging
-from urllib.parse import urlencode
 from xml.sax.saxutils import escape
 
 import httpx
 
 from ..config import get_settings
+from ..models.tenant import Property
+from . import call_tokens
 
 logger = logging.getLogger(__name__)
 
 TELNYX_API_BASE = "https://api.telnyx.com/v2"
+
+
+def _build_reject_texml() -> str:
+    """Hang up on a call to a number no hotel owns."""
+    return '<?xml version="1.0" encoding="UTF-8"?><Response><Reject /></Response>'
 
 
 def _build_stream_texml(ws_url: str) -> str:
@@ -45,34 +51,37 @@ def _public_https_base() -> str:
     return base
 
 
-async def place_outbound_call(to_number: str, personality: str | None = None) -> str:
-    """Dial `to_number` via Telnyx TeXML and stream answered audio to /ws/telnyx.
+async def place_outbound_call(to_number: str, prop: Property) -> str:
+    """Dial `to_number` from `prop`'s own number via Telnyx TeXML.
 
-    `personality` is appended to the answer URL as a `?personality=` query param;
-    the `/incoming-call-telnyx` webhook forwards it onto the stream URL so the
-    pipeline picks the right voice.
+    The answer URL carries a call token, which the answer webhook forwards onto
+    the stream URL. The hotel and the dialed party travel inside that signed
+    token, so neither can be substituted by anyone who sees either URL.
 
     Returns the Telnyx call SID (TeXML-compat) from the API response.
     """
     s = get_settings()
-    if not s.telnyx_api_key or not s.telnyx_connection_id or not s.telnyx_phone_number:
+    if not s.telnyx_api_key or not s.telnyx_connection_id:
         raise RuntimeError("Telnyx credentials not configured")
+    if not prop.phone_number:
+        raise RuntimeError("this property has no phone number assigned yet")
     if not s.telnyx_websocket_url:
         raise RuntimeError("TELNYX_WEBSOCKET_URL not set (need a public wss:// URL for audio)")
 
-    # `direction=outbound` tells the answer webhook this is an outbound leg so it
-    # forwards the right metadata (and picks To, not From, as the user's number).
-    query = urlencode(
-        {k: v for k, v in {"personality": personality or "", "direction": "outbound"}.items() if v}
+    token = call_tokens.issue(
+        tenant_id=prop.tenant_id,
+        property_id=prop.id,
+        direction="outbound",
+        peer=to_number,
     )
-    answer_url = _public_https_base() + "/incoming-call-telnyx?" + query
+    answer_url = f"{_public_https_base()}/incoming-call-telnyx?token={token}"
     endpoint = f"{TELNYX_API_BASE}/texml/calls/{s.telnyx_connection_id}"
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         r = await client.post(
             endpoint,
             headers={"Authorization": f"Bearer {s.telnyx_api_key}"},
-            data={"To": to_number, "From": s.telnyx_phone_number, "Url": answer_url},
+            data={"To": to_number, "From": prop.phone_number, "Url": answer_url},
         )
         r.raise_for_status()
         body = r.json()
