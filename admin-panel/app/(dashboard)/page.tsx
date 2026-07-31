@@ -17,7 +17,7 @@ import { QuickActionCard } from "@/components/dashboard/quick-action-card";
 import { FeaturePanel } from "@/components/dashboard/feature-panel";
 
 async function getStats(): Promise<AdminStats | null> {
-  const res = await backendFetch("/admin/stats");
+  const res = await backendFetch("/stats");
   if (!res.ok) return null;
   return res.json();
 }

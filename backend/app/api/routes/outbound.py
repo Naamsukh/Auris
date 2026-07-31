@@ -11,16 +11,10 @@ from ...services.faq_retrieval import get_faq_retrieval_service
 from ...services.telnyx_service import place_outbound_call as place_telnyx_call
 from ...services.twilio_service import place_outbound_call as place_twilio_call
 
-router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_operator_key)])
-
-
-@router.get(
-    "/auth/verify",
-    summary="Verify the admin key",
-    description="Returns 200 when the X-Admin-Key header matches the configured admin key.",
-)
-async def verify_admin_key() -> dict:
-    return {"ok": True}
+# No /admin prefix: these are the signed-in hotelier's own endpoints, and the
+# key-verification route they used to sit beside is gone — /auth/me replaced it
+# when the shared admin key stopped being a credential.
+router = APIRouter(tags=["workspace"], dependencies=[Depends(require_operator_key)])
 
 
 @router.get(
