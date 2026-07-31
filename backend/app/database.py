@@ -32,9 +32,8 @@ OperatorSessionLocal = async_sessionmaker(
 )
 
 
-@event.listens_for(engine.sync_engine, "begin")
-def _stamp_tenant_on_transaction(connection) -> None:  # type: ignore[no-untyped-def]
-    """Stamp the current tenant onto every transaction the app engine opens.
+def install_tenant_stamp(target_engine) -> None:  # type: ignore[no-untyped-def]
+    """Stamp the current tenant onto every transaction an engine opens.
 
     The row-level security policies compare `tenant_id` against this setting, so
     it has to be present on every transaction — and there is usually more than
@@ -48,12 +47,22 @@ def _stamp_tenant_on_transaction(connection) -> None:  # type: ignore[no-untyped
     parameters to `SET`, and a tenant id has no business being interpolated into
     SQL text. The `true` makes it transaction-local, so nothing leaks to the next
     checkout of a pooled connection.
+
+    Exposed as a function so any engine bound to the app role gets the same
+    behaviour — including the ones the test suite creates, where an engine without
+    this hook would silently be denied every row.
     """
-    tenant_id = current_tenant_id.get()
-    connection.execute(
-        text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
-        {"tenant_id": str(tenant_id) if tenant_id else ""},
-    )
+
+    @event.listens_for(target_engine.sync_engine, "begin")
+    def _stamp_tenant_on_transaction(connection) -> None:  # type: ignore[no-untyped-def]
+        tenant_id = current_tenant_id.get()
+        connection.execute(
+            text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
+            {"tenant_id": str(tenant_id) if tenant_id else ""},
+        )
+
+
+install_tenant_stamp(engine)
 
 
 class Base(DeclarativeBase):

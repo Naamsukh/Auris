@@ -38,20 +38,7 @@ def voice_settings(monkeypatch):
 
 
 @pytest.fixture
-async def api(app_engine, operator_engine, monkeypatch):
-    from sqlalchemy.ext.asyncio import async_sessionmaker
-
-    import backend.app.database as database_module
-
-    monkeypatch.setattr(
-        database_module, "AsyncSessionLocal", async_sessionmaker(app_engine, expire_on_commit=False)
-    )
-    monkeypatch.setattr(
-        database_module,
-        "OperatorSessionLocal",
-        async_sessionmaker(operator_engine, expire_on_commit=False),
-    )
-
+async def api(app_sessions):
     from backend.app.main import create_app
 
     async with AsyncClient(

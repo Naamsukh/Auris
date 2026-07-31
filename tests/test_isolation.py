@@ -31,23 +31,13 @@ def session_settings(monkeypatch):
 
 
 @pytest.fixture
-async def api(app_engine, operator_engine, monkeypatch):
-    """The real app, wired to the test database on both engines."""
-    from sqlalchemy.ext.asyncio import async_sessionmaker
+async def api(app_sessions):
+    """The real app on its own engines, which conftest pointed at the test database.
 
-    import backend.app.database as database_module
-
-    monkeypatch.setattr(
-        database_module,
-        "AsyncSessionLocal",
-        async_sessionmaker(app_engine, expire_on_commit=False),
-    )
-    monkeypatch.setattr(
-        database_module,
-        "OperatorSessionLocal",
-        async_sessionmaker(operator_engine, expire_on_commit=False),
-    )
-
+    Deliberately not substituting session factories: the app's engines carry the
+    transaction hook that stamps the tenant, and an engine without it would leave
+    row-level security denying everything.
+    """
     from backend.app.main import create_app
 
     app = create_app()

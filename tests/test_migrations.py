@@ -51,31 +51,42 @@ async def test_no_hnsw_index_on_faqs(owner_engine):
     assert not any("hnsw" in name for name in indexes)
 
 
-async def test_app_role_can_read_and_write(app_engine, make_tenant):
+async def test_app_role_can_read_and_write(app_sessions, make_tenant):
+    """The app role has the DML it needs — inside a tenant scope.
+
+    Scope is not incidental to this test: once row-level security is enabled, a
+    write with no tenant in context is refused, which is the intended behaviour.
+    """
+    from backend.app.tenancy import current_tenant_id
+
     tenant_id, property_id = await make_tenant()
+    token = current_tenant_id.set(tenant_id)
 
-    async with app_engine.begin() as conn:
-        faq_id = (
-            await conn.execute(
-                text(
-                    "INSERT INTO faqs (tenant_id, property_id, question, answer) "
-                    "VALUES (:t, :p, :q, :a) RETURNING id"
-                ),
-                {
-                    "t": tenant_id,
-                    "p": property_id,
-                    "q": "Is check-in flexible?",
-                    "a": "Early check-in depends on availability.",
-                },
-            )
-        ).scalar_one()
+    try:
+        async with app_sessions.begin() as conn:
+            faq_id = (
+                await conn.execute(
+                    text(
+                        "INSERT INTO faqs (tenant_id, property_id, question, answer) "
+                        "VALUES (:t, :p, :q, :a) RETURNING id"
+                    ),
+                    {
+                        "t": tenant_id,
+                        "p": property_id,
+                        "q": "Is check-in flexible?",
+                        "a": "Early check-in depends on availability.",
+                    },
+                )
+            ).scalar_one()
 
-        answer = (
-            await conn.execute(text("SELECT answer FROM faqs WHERE id = :id"), {"id": faq_id})
-        ).scalar_one()
-        assert answer == "Early check-in depends on availability."
+            answer = (
+                await conn.execute(text("SELECT answer FROM faqs WHERE id = :id"), {"id": faq_id})
+            ).scalar_one()
+            assert answer == "Early check-in depends on availability."
 
-        await conn.execute(text("DELETE FROM faqs WHERE id = :id"), {"id": faq_id})
+            await conn.execute(text("DELETE FROM faqs WHERE id = :id"), {"id": faq_id})
+    finally:
+        current_tenant_id.reset(token)
 
 
 async def test_app_role_cannot_change_schema(app_engine):

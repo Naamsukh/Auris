@@ -97,12 +97,43 @@ def scratch_database() -> str:
 
 @pytest.fixture
 async def app_engine(scratch_database):
-    """Async engine bound to the app role — the one RLS constrains."""
+    """Async engine bound to the app role — the one RLS constrains.
+
+    Carries the same tenant-stamping hook the application installs. Without it,
+    row-level security would deny every row and the suite would fail for a reason
+    that has nothing to do with the code under test.
+
+    Per-test rather than shared because asyncpg connections belong to the event
+    loop that opened them, and each test gets a fresh loop.
+    """
     from sqlalchemy.ext.asyncio import create_async_engine
 
+    from backend.app.database import install_tenant_stamp
+
     engine = create_async_engine(APP_URL, future=True)
+    install_tenant_stamp(engine)
     yield engine
     await engine.dispose()
+
+
+@pytest.fixture
+async def app_sessions(app_engine, operator_engine, monkeypatch):
+    """Point the application's session factories at this test's engines."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    import backend.app.database as database_module
+
+    monkeypatch.setattr(
+        database_module,
+        "AsyncSessionLocal",
+        async_sessionmaker(app_engine, expire_on_commit=False),
+    )
+    monkeypatch.setattr(
+        database_module,
+        "OperatorSessionLocal",
+        async_sessionmaker(operator_engine, expire_on_commit=False),
+    )
+    return app_engine
 
 
 @pytest.fixture
